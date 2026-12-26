@@ -116,6 +116,7 @@ class PlaceOrderRequest(BaseModel):
 
     confirmation_id: uuid.UUID
     delivery_address: str | None = Field(default=None, max_length=500)
+    high_value_confirmed: bool = False
 
 
 class OrderItemOut(BaseModel):

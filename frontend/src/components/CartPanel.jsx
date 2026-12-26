@@ -28,22 +28,69 @@ export default function CartPanel() {
 
   const updateMutation = useMutation({
     mutationFn: ({ dishId, quantity }) => commerceApi.updateCartItem(dishId, quantity),
-    onSuccess: () => {
+    onMutate: async ({ dishId, quantity }) => {
       setPreview(null);
       setActionError('');
-      queryClient.invalidateQueries({ queryKey: ['cart'] });
+      await queryClient.cancelQueries({ queryKey: ['cart'] });
+      const previousCart = queryClient.getQueryData(['cart']);
+      if (previousCart) {
+        const nextItems =
+          quantity <= 0
+            ? previousCart.items.filter((i) => i.dish_id !== dishId)
+            : previousCart.items.map((i) =>
+                i.dish_id === dishId
+                  ? { ...i, quantity, line_total: i.unit_price * quantity }
+                  : i
+              );
+        const total_amount = nextItems.reduce((sum, i) => sum + i.line_total, 0);
+        queryClient.setQueryData(['cart'], {
+          ...previousCart,
+          items: nextItems,
+          total_amount,
+          ...(nextItems.length === 0 ? { restaurant_id: null, restaurant_name: null } : {}),
+        });
+      }
+      return { previousCart };
     },
-    onError: (err) => setActionError(err.message),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['cart'], data);
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousCart) {
+        queryClient.setQueryData(['cart'], context.previousCart);
+      }
+      setActionError(err.message);
+    },
   });
 
   const clearMutation = useMutation({
     mutationFn: commerceApi.clearCart,
-    onSuccess: () => {
+    onMutate: async () => {
       setPreview(null);
       setActionError('');
-      queryClient.invalidateQueries({ queryKey: ['cart'] });
+      await queryClient.cancelQueries({ queryKey: ['cart'] });
+      const previousCart = queryClient.getQueryData(['cart']);
+      if (previousCart) {
+        queryClient.setQueryData(['cart'], {
+          ...previousCart,
+          restaurant_id: null,
+          restaurant_name: null,
+          items: [],
+          total_amount: 0,
+          eta_minutes: null,
+        });
+      }
+      return { previousCart };
     },
-    onError: (err) => setActionError(err.message),
+    onSuccess: (data) => {
+      queryClient.setQueryData(['cart'], data);
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousCart) {
+        queryClient.setQueryData(['cart'], context.previousCart);
+      }
+      setActionError(err.message);
+    },
   });
 
   const previewMutation = useMutation({
@@ -56,7 +103,12 @@ export default function CartPanel() {
   });
 
   const placeMutation = useMutation({
-    mutationFn: (confirmationId) => commerceApi.placeOrder(confirmationId),
+    mutationFn: (confirmationId) =>
+      commerceApi.placeOrder(
+        confirmationId,
+        null,
+        Boolean(preview?.requires_high_value_confirm)
+      ),
     onSuccess: () => {
       setPreview(null);
       setActionError('');

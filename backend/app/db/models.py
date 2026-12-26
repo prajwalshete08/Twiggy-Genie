@@ -261,3 +261,21 @@ class OrderItem(Base):
 
     order: Mapped["Order"] = relationship(back_populates="items")
     dish: Mapped["Dish"] = relationship()
+
+
+class McpOtpCode(Base):
+    """Short-lived 6-digit OTP issued for generating an MCP Bearer token via email."""
+
+    __tablename__ = "mcp_otp_codes"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    otp_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

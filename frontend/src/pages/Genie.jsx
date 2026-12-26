@@ -1,8 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { lazy, Suspense, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import CartPanel from '../components/CartPanel';
-import ChatPane from '../components/ChatPane';
 import {
   authApi,
   clearAuthSession,
@@ -10,6 +8,9 @@ import {
   getStoredUser,
   updateStoredUser,
 } from '../lib/api';
+
+const CartPanel = lazy(() => import('../components/CartPanel'));
+const ChatPane = lazy(() => import('../components/ChatPane'));
 
 const CUISINES = [
   { label: 'All', value: '', img: '/images/hero-feast.jpg' },
@@ -55,10 +56,43 @@ export default function Genie() {
   const [maxEta, setMaxEta] = useState(null);
   const [maxPrice, setMaxPrice] = useState(null);
   const [minRating, setMinRating] = useState(null);
+  const [limit, setLimit] = useState(12);
 
   const [selectedRestaurantId, setSelectedRestaurantId] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [menuError, setMenuError] = useState('');
+
+  const [mcpOtpSentInfo, setMcpOtpSentInfo] = useState(null);
+  const [mcpOtpCode, setMcpOtpCode] = useState('');
+  const [mcpToken, setMcpToken] = useState('');
+  const [mcpError, setMcpError] = useState('');
+  const [mcpCopied, setMcpCopied] = useState(false);
+
+  const requestMcpOtpMutation = useMutation({
+    mutationFn: () => authApi.requestMcpOtp(user?.email),
+    onMutate: () => {
+      setMcpError('');
+      setMcpToken('');
+      setMcpCopied(false);
+    },
+    onSuccess: (data) => {
+      setMcpOtpSentInfo(data);
+    },
+    onError: (err) => setMcpError(err.message),
+  });
+
+  const verifyMcpOtpMutation = useMutation({
+    mutationFn: () => authApi.verifyMcpOtp(user?.email, mcpOtpCode),
+    onMutate: () => {
+      setMcpError('');
+      setMcpCopied(false);
+    },
+    onSuccess: (data) => {
+      setMcpToken(data.access_token);
+      setMcpOtpCode('');
+    },
+    onError: (err) => setMcpError(err.message),
+  });
 
   const restaurantsQuery = useQuery({
     queryKey: [
@@ -72,6 +106,7 @@ export default function Genie() {
       maxEta,
       maxPrice,
       minRating,
+      limit,
     ],
     queryFn: () =>
       commerceApi.listRestaurants({
@@ -84,8 +119,15 @@ export default function Genie() {
         max_eta: maxEta,
         max_price: maxPrice,
         min_rating: minRating,
-        limit: 24,
+        limit,
       }),
+    placeholderData: keepPreviousData,
+    enabled: Boolean(user),
+  });
+
+  const cartQuery = useQuery({
+    queryKey: ['cart'],
+    queryFn: commerceApi.getCart,
     enabled: Boolean(user),
   });
 
@@ -96,17 +138,108 @@ export default function Genie() {
   });
 
   const addMutation = useMutation({
-    mutationFn: ({ dishId, replaceCart }) => commerceApi.addToCart(dishId, 1, replaceCart),
-    onSuccess: () => {
+    mutationFn: ({ dish, replaceCart }) => commerceApi.addToCart(dish.id, 1, replaceCart),
+    onMutate: async ({ dish, restaurant, replaceCart }) => {
       setMenuError('');
-      queryClient.invalidateQueries({ queryKey: ['cart'] });
+      await queryClient.cancelQueries({ queryKey: ['cart'] });
+      const previousCart = queryClient.getQueryData(['cart']);
+      if (
+        previousCart &&
+        (!previousCart.items.length ||
+          previousCart.restaurant_id === restaurant.id ||
+          replaceCart)
+      ) {
+        const baseItems = replaceCart ? [] : previousCart.items;
+        const existing = baseItems.find((i) => i.dish_id === dish.id);
+        const nextItems = existing
+          ? baseItems.map((i) =>
+              i.dish_id === dish.id
+                ? {
+                    ...i,
+                    quantity: i.quantity + 1,
+                    line_total: (i.quantity + 1) * i.unit_price,
+                  }
+                : i
+            )
+          : [
+              ...baseItems,
+              {
+                dish_id: dish.id,
+                dish_name: dish.name,
+                veg_type: dish.veg_type,
+                jain_friendly: dish.jain_friendly,
+                allergens: dish.allergens,
+                unit_price: dish.price,
+                quantity: 1,
+                line_total: dish.price,
+                prep_minutes: dish.prep_minutes,
+              },
+            ];
+        const total_amount = nextItems.reduce((sum, i) => sum + i.line_total, 0);
+        queryClient.setQueryData(['cart'], {
+          ...previousCart,
+          restaurant_id: restaurant.id,
+          restaurant_name: restaurant.name,
+          is_open: restaurant.is_open,
+          items: nextItems,
+          total_amount,
+          eta_minutes: dish.eta_minutes || previousCart.eta_minutes,
+        });
+      }
+      return { previousCart };
     },
-    onError: (err, variables) => {
+    onSuccess: (data) => {
+      setMenuError('');
+      queryClient.setQueryData(['cart'], data);
+    },
+    onError: (err, variables, context) => {
+      if (context?.previousCart) {
+        queryClient.setQueryData(['cart'], context.previousCart);
+      }
       if (err.status === 409 && !variables.replaceCart) {
         if (window.confirm('Your cart has items from another restaurant. Replace cart with this dish?')) {
-          addMutation.mutate({ dishId: variables.dishId, replaceCart: true });
+          addMutation.mutate({
+            dish: variables.dish,
+            restaurant: variables.restaurant,
+            replaceCart: true,
+          });
         }
         return;
+      }
+      setMenuError(err.message);
+    },
+  });
+
+  const updateCartQtyMutation = useMutation({
+    mutationFn: ({ dishId, quantity }) => commerceApi.updateCartItem(dishId, quantity),
+    onMutate: async ({ dishId, quantity }) => {
+      setMenuError('');
+      await queryClient.cancelQueries({ queryKey: ['cart'] });
+      const previousCart = queryClient.getQueryData(['cart']);
+      if (previousCart) {
+        const nextItems =
+          quantity <= 0
+            ? previousCart.items.filter((i) => i.dish_id !== dishId)
+            : previousCart.items.map((i) =>
+                i.dish_id === dishId
+                  ? { ...i, quantity, line_total: i.unit_price * quantity }
+                  : i
+              );
+        queryClient.setQueryData(['cart'], {
+          ...previousCart,
+          items: nextItems,
+          total_amount: nextItems.reduce((sum, i) => sum + i.line_total, 0),
+          ...(nextItems.length === 0 ? { restaurant_id: null, restaurant_name: null } : {}),
+        });
+      }
+      return { previousCart };
+    },
+    onSuccess: (data) => {
+      queryClient.setQueryData(['cart'], data);
+    },
+    onError: (err, _vars, context) => {
+      if (context?.previousCart) {
+        queryClient.setQueryData(['cart'], context.previousCart);
       }
       setMenuError(err.message);
     },
@@ -153,6 +286,9 @@ export default function Genie() {
 
   const restaurants = restaurantsQuery.data || [];
   const userAllergens = new Set((user?.allergens || []).map((a) => a.toLowerCase()));
+  const cartQtyByDish = new Map(
+    (cartQuery.data?.items || []).map((item) => [item.dish_id, item.quantity])
+  );
 
   return (
     <div>
@@ -177,175 +313,22 @@ export default function Genie() {
 
       <main className="workspace-grid">
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          <section className="hero-banner animate-fade-up">
-            <div className="hero-banner-content">
-              <p
-                style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11.5px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.1em',
-                  color: '#ffb49d',
-                  marginBottom: '6px',
-                }}
-              >
-                {user?.city || 'Bengaluru'} • Curated Kitchens
-              </p>
-              <h1 style={{ fontSize: 'clamp(28px, 3vw, 38px)', lineHeight: 1.1, marginBottom: '8px' }}>
-                What are we eating today{user?.full_name ? `, ${user.full_name.split(' ')[0]}` : ''}?
-              </h1>
-              <p style={{ color: 'rgba(255,255,255,0.84)', fontSize: '14px' }}>
-                Real-time ETAs calculated from kitchen prep + distance to your address.
-              </p>
-            </div>
-          </section>
-
-          <div className="cuisine-strip">
-            {CUISINES.map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                className={`cuisine-chip ${cuisine === item.value ? 'active' : ''}`}
-                onClick={() => setCuisine(item.value)}
-              >
-                <img src={item.img} alt={item.label} />
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-            <input
-              type="search"
-              className="input"
-              style={{ flex: '1 1 220px', maxWidth: '300px' }}
-              placeholder="Search kitchens or cuisines..."
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-            />
-            <button
-              type="button"
-              className={`pill cardamom ${openOnly ? 'active' : ''}`}
-              onClick={() => setOpenOnly((v) => !v)}
-            >
-              Open Now
-            </button>
-            <button
-              type="button"
-              className={`pill cardamom ${vegOnly ? 'active' : ''}`}
-              onClick={() => setVegOnly((v) => !v)}
-            >
-              Pure Veg
-            </button>
-            <button
-              type="button"
-              className={`pill cardamom ${jainOnly ? 'active' : ''}`}
-              onClick={() => setJainOnly((v) => !v)}
-            >
-              Jain Friendly
-            </button>
-            <button
-              type="button"
-              className={`pill ember ${maxEta === 30 ? 'active' : ''}`}
-              onClick={() => setMaxEta((v) => (v === 30 ? null : 30))}
-            >
-              Under 30m
-            </button>
-            <button
-              type="button"
-              className={`pill ${minRating === 4.5 ? 'active' : ''}`}
-              onClick={() => setMinRating((v) => (v === 4.5 ? null : 4.5))}
-            >
-              4.5★+
-            </button>
-          </div>
-
-          {restaurantsQuery.isLoading ? (
-            <p style={{ color: 'var(--ink-muted)' }}>Finding kitchens in {user?.city}...</p>
-          ) : restaurants.length === 0 ? (
-            <div className="panel" style={{ textAlign: 'center', padding: '32px' }}>
-              <p style={{ fontWeight: 600, marginBottom: '6px' }}>No kitchens match those filters.</p>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  setCuisine('');
-                  setSearchText('');
-                  setVegOnly(false);
-                  setJainOnly(false);
-                  setMaxEta(null);
-                  setMaxPrice(null);
-                  setMinRating(null);
-                }}
-              >
-                Reset Filters
-              </button>
-            </div>
-          ) : (
-            <div className="restaurant-grid">
-              {restaurants.map((rest) => (
+          {selectedRestaurantId ? (
+            <section className="panel animate-fade-up" style={{ borderColor: 'var(--border-strong)' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-start', marginBottom: '14px' }}>
                 <button
-                  key={rest.id}
                   type="button"
-                  className={`restaurant-card ${!rest.is_open ? 'closed' : ''}`}
-                  onClick={() => {
-                    setMenuError('');
-                    setSelectedRestaurantId(rest.id);
-                  }}
+                  className="btn btn-secondary"
+                  onClick={() => setSelectedRestaurantId(null)}
                 >
-                  <div className="restaurant-cover">
-                    <img src={getCuisineImage(rest.cuisine)} alt={rest.name} />
-                    <span className="rating-pill">★ {rest.rating.toFixed(1)}</span>
-                    <span className="eta-pill">
-                      {rest.is_open ? `${rest.eta_minutes}m • ${rest.distance_km} km` : 'Closed'}
-                    </span>
-                  </div>
-                  <div style={{ padding: '16px 18px' }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: '8px',
-                        marginBottom: '6px',
-                      }}
-                    >
-                      <h3 style={{ fontSize: '19px' }}>{rest.name}</h3>
-                      <span
-                        style={{
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '12.5px',
-                          fontWeight: 600,
-                          color: 'var(--ink-muted)',
-                        }}
-                      >
-                        {'₹'.repeat(rest.price_band)}
-                      </span>
-                    </div>
-                    <p style={{ fontSize: '13.5px', color: 'var(--ink-muted)' }}>
-                      {rest.cuisine} • {rest.open_hours}
-                    </p>
-                  </div>
+                  ← Back to Kitchens
                 </button>
-              ))}
-            </div>
-          )}
-        </div>
+              </div>
 
-        <aside className="side-rail">
-          <ChatPane user={user} onApplyQuickFilter={applyQuickFilter} />
-          <CartPanel />
-        </aside>
-      </main>
-
-      {selectedRestaurantId && (
-        <div className="backdrop" onClick={() => setSelectedRestaurantId(null)}>
-          <div className="drawer animate-fade-up" onClick={(e) => e.stopPropagation()}>
-            {menuQuery.isLoading ? (
-              <p>Loading menu...</p>
-            ) : menuQuery.data ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start' }}>
+              {menuQuery.isLoading ? (
+                <p style={{ color: 'var(--ink-muted)' }}>Loading menu...</p>
+              ) : menuQuery.data ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div>
                     <span
                       style={{
@@ -357,7 +340,7 @@ export default function Genie() {
                     >
                       {menuQuery.data.restaurant.id} • {menuQuery.data.restaurant.cuisine}
                     </span>
-                    <h2 style={{ fontSize: '28px', marginTop: '2px' }}>
+                    <h2 style={{ fontSize: '26px', marginTop: '2px' }}>
                       {menuQuery.data.restaurant.name}
                     </h2>
                     <p style={{ fontSize: '13px', color: 'var(--ink-muted)' }}>
@@ -366,106 +349,342 @@ export default function Genie() {
                       {menuQuery.data.restaurant.open_hours}
                     </p>
                   </div>
+
+                  {!menuQuery.data.restaurant.is_open && (
+                    <div
+                      style={{
+                        background: '#2b2421',
+                        color: '#fff',
+                        padding: '10px 14px',
+                        borderRadius: '12px',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      This restaurant is currently closed and cannot take orders.
+                    </div>
+                  )}
+
+                  {menuError && (
+                    <div
+                      style={{
+                        background: 'var(--crimson-soft)',
+                        color: 'var(--crimson)',
+                        padding: '10px 14px',
+                        borderRadius: '12px',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {menuError}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                      gap: '12px',
+                    }}
+                  >
+                    {menuQuery.data.dishes.map((dish) => {
+                      const hasAllergen = dish.allergens.some((a) =>
+                        userAllergens.has(a.toLowerCase())
+                      );
+                      const qty = cartQtyByDish.get(dish.id) || 0;
+                      return (
+                        <div
+                          key={dish.id}
+                          style={{
+                            border: `1px solid ${hasAllergen ? 'var(--crimson)' : 'var(--border)'}`,
+                            borderRadius: '14px',
+                            padding: '14px',
+                            background: 'var(--bg)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '12px',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <span className={`badge badge-${dish.veg_type}`}>
+                                {dish.veg_type.toUpperCase()}
+                              </span>
+                              {dish.jain_friendly && (
+                                <span className="badge badge-veg">JAIN</span>
+                              )}
+                              {hasAllergen && (
+                                <span className="badge badge-nonveg">⚠ ALLERGEN</span>
+                              )}
+                            </div>
+                            <p style={{ fontWeight: 700, fontSize: '15px', marginTop: '6px' }}>
+                              {dish.name}
+                            </p>
+                            <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+                              <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                                ₹{dish.price}
+                              </span>{' '}
+                              • {dish.eta_minutes}m • Spice {dish.spice_level}/5
+                              {dish.allergens.length > 0 && ` • ${dish.allergens.join(', ')}`}
+                            </p>
+                          </div>
+
+                          {qty > 0 ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '5px 11px', fontSize: '14px' }}
+                                onClick={() =>
+                                  updateCartQtyMutation.mutate({
+                                    dishId: dish.id,
+                                    quantity: qty - 1,
+                                  })
+                                }
+                              >
+                                −
+                              </button>
+                              <span
+                                style={{
+                                  fontFamily: 'var(--font-mono)',
+                                  fontWeight: 700,
+                                  minWidth: '18px',
+                                  textAlign: 'center',
+                                }}
+                              >
+                                {qty}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '5px 11px', fontSize: '14px' }}
+                                onClick={() =>
+                                  updateCartQtyMutation.mutate({
+                                    dishId: dish.id,
+                                    quantity: qty + 1,
+                                  })
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              disabled={!menuQuery.data.restaurant.is_open}
+                              onClick={() =>
+                                addMutation.mutate({
+                                  dish,
+                                  restaurant: menuQuery.data.restaurant,
+                                  replaceCart: false,
+                                })
+                              }
+                            >
+                              + Add
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : (
+            <>
+              <section className="hero-banner animate-fade-up">
+                <div className="hero-banner-content">
+                  <p
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '11.5px',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.1em',
+                      color: '#ffb49d',
+                      marginBottom: '6px',
+                    }}
+                  >
+                    {user?.city || 'Bengaluru'} • Curated Kitchens
+                  </p>
+                  <h1 style={{ fontSize: 'clamp(28px, 3vw, 38px)', lineHeight: 1.1, marginBottom: '8px' }}>
+                    What are we eating today{user?.full_name ? `, ${user.full_name.split(' ')[0]}` : ''}?
+                  </h1>
+                  <p style={{ color: 'rgba(255,255,255,0.84)', fontSize: '14px' }}>
+                    Real-time ETAs calculated from kitchen prep + distance to your address.
+                  </p>
+                </div>
+              </section>
+
+              <div className="cuisine-strip">
+                {CUISINES.map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    className={`cuisine-chip ${cuisine === item.value ? 'active' : ''}`}
+                    onClick={() => setCuisine(item.value)}
+                  >
+                    <img src={item.img} alt={item.label} loading="lazy" decoding="async" />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  type="search"
+                  className="input"
+                  style={{ flex: '1 1 220px', maxWidth: '300px' }}
+                  placeholder="Search kitchens or cuisines..."
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className={`pill cardamom ${openOnly ? 'active' : ''}`}
+                  onClick={() => setOpenOnly((v) => !v)}
+                >
+                  Open Now
+                </button>
+                <button
+                  type="button"
+                  className={`pill cardamom ${vegOnly ? 'active' : ''}`}
+                  onClick={() => setVegOnly((v) => !v)}
+                >
+                  Pure Veg
+                </button>
+                <button
+                  type="button"
+                  className={`pill cardamom ${jainOnly ? 'active' : ''}`}
+                  onClick={() => setJainOnly((v) => !v)}
+                >
+                  Jain Friendly
+                </button>
+                <button
+                  type="button"
+                  className={`pill ember ${maxEta === 30 ? 'active' : ''}`}
+                  onClick={() => setMaxEta((v) => (v === 30 ? null : 30))}
+                >
+                  Under 30m
+                </button>
+                <button
+                  type="button"
+                  className={`pill ${minRating === 4.5 ? 'active' : ''}`}
+                  onClick={() => setMinRating((v) => (v === 4.5 ? null : 4.5))}
+                >
+                  4.5★+
+                </button>
+              </div>
+
+              {restaurantsQuery.isLoading ? (
+                <p style={{ color: 'var(--ink-muted)' }}>Finding kitchens in {user?.city}...</p>
+              ) : restaurants.length === 0 ? (
+                <div className="panel" style={{ textAlign: 'center', padding: '32px' }}>
+                  <p style={{ fontWeight: 600, marginBottom: '6px' }}>No kitchens match those filters.</p>
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={() => setSelectedRestaurantId(null)}
+                    onClick={() => {
+                      setCuisine('');
+                      setSearchText('');
+                      setVegOnly(false);
+                      setJainOnly(false);
+                      setMaxEta(null);
+                      setMaxPrice(null);
+                      setMinRating(null);
+                    }}
                   >
-                    Close
+                    Reset Filters
                   </button>
                 </div>
-
-                {!menuQuery.data.restaurant.is_open && (
-                  <div
-                    style={{
-                      background: '#2b2421',
-                      color: '#fff',
-                      padding: '10px 14px',
-                      borderRadius: '12px',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                    }}
-                  >
-                    This restaurant is currently closed and cannot take orders.
-                  </div>
-                )}
-
-                {menuError && (
-                  <div
-                    style={{
-                      background: 'var(--crimson-soft)',
-                      color: 'var(--crimson)',
-                      padding: '10px 14px',
-                      borderRadius: '12px',
-                      fontSize: '13px',
-                      fontWeight: 600,
-                    }}
-                  >
-                    {menuError}
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {menuQuery.data.dishes.map((dish) => {
-                    const hasAllergen = dish.allergens.some((a) =>
-                      userAllergens.has(a.toLowerCase())
-                    );
-                    return (
-                      <div
-                        key={dish.id}
-                        className="panel"
-                        style={{
-                          padding: '14px',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '12px',
-                          borderColor: hasAllergen ? 'var(--crimson)' : 'var(--border)',
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            <span className={`badge badge-${dish.veg_type}`}>
-                              {dish.veg_type.toUpperCase()}
-                            </span>
-                            {dish.jain_friendly && (
-                              <span className="badge badge-veg">JAIN</span>
-                            )}
-                            {hasAllergen && (
-                              <span className="badge badge-nonveg">⚠ ALLERGEN MATCH</span>
-                            )}
-                          </div>
-                          <p style={{ fontWeight: 700, fontSize: '15px', marginTop: '6px' }}>
-                            {dish.name}
-                          </p>
-                          <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
-                            <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-                              ₹{dish.price}
-                            </span>{' '}
-                            • {dish.eta_minutes}m ETA • Spice {dish.spice_level}/5
-                            {dish.allergens.length > 0 && ` • Contains: ${dish.allergens.join(', ')}`}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          disabled={!menuQuery.data.restaurant.is_open || addMutation.isPending}
-                          onClick={() =>
-                            addMutation.mutate({ dishId: dish.id, replaceCart: false })
-                          }
-                        >
-                          + Add
-                        </button>
+              ) : (
+                <div className="restaurant-grid">
+                  {restaurants.map((rest) => (
+                    <button
+                      key={rest.id}
+                      type="button"
+                      className={`restaurant-card ${!rest.is_open ? 'closed' : ''}`}
+                      onClick={() => {
+                        setMenuError('');
+                        setSelectedRestaurantId(rest.id);
+                      }}
+                    >
+                      <div className="restaurant-cover">
+                        <img
+                          src={getCuisineImage(rest.cuisine)}
+                          alt={rest.name}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                        <span className="rating-pill">★ {rest.rating.toFixed(1)}</span>
+                        <span className="eta-pill">
+                          {rest.is_open ? `${rest.eta_minutes}m • ${rest.distance_km} km` : 'Closed'}
+                        </span>
                       </div>
-                    );
-                  })}
+                      <div style={{ padding: '16px 18px' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '8px',
+                            marginBottom: '6px',
+                          }}
+                        >
+                          <h3 style={{ fontSize: '19px' }}>{rest.name}</h3>
+                          <span
+                            style={{
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '12.5px',
+                              fontWeight: 600,
+                              color: 'var(--ink-muted)',
+                            }}
+                          >
+                            {'₹'.repeat(rest.price_band)}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: '13.5px', color: 'var(--ink-muted)' }}>
+                          {rest.cuisine} • {rest.open_hours}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
                 </div>
-              </div>
-            ) : null}
-          </div>
+              )}
+
+              {restaurants.length >= limit && limit < 48 && (
+                <div style={{ display: 'flex', justifyContent: 'center', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setLimit((prev) => prev + 12)}
+                    disabled={restaurantsQuery.isFetching}
+                  >
+                    {restaurantsQuery.isFetching ? 'Loading more...' : 'Load More Kitchens'}
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
-      )}
+
+        <aside className="side-rail">
+          <Suspense fallback={<div className="panel">Loading cart...</div>}>
+            <CartPanel />
+          </Suspense>
+          <Suspense fallback={<div className="panel">Loading assistant...</div>}>
+            <ChatPane user={user} onApplyQuickFilter={applyQuickFilter} />
+          </Suspense>
+        </aside>
+      </main>
 
       {profileOpen && (
         <div className="backdrop" onClick={() => setProfileOpen(false)}>
@@ -583,6 +802,108 @@ export default function Genie() {
                 {profileMutation.isPending ? 'Saving...' : 'Save Preferences'}
               </button>
             </form>
+
+            <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '20px 0' }} />
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div>
+                <h3 style={{ fontSize: '18px' }}>Connect to Claude / MCP</h3>
+                <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+                  Verify your Gmail ({user?.email}) with a 6-digit OTP to mint a Bearer token for
+                  Claude, Cursor, or MCP Inspector.
+                </p>
+              </div>
+
+              {mcpError && (
+                <div
+                  style={{
+                    background: 'var(--crimson-soft)',
+                    color: 'var(--crimson)',
+                    padding: '8px 12px',
+                    borderRadius: '10px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                  }}
+                >
+                  {mcpError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={!user?.email || requestMcpOtpMutation.isPending}
+                onClick={() => requestMcpOtpMutation.mutate()}
+              >
+                {requestMcpOtpMutation.isPending ? 'Sending OTP...' : 'Send Gmail OTP'}
+              </button>
+
+              {mcpOtpSentInfo && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <p style={{ fontSize: '12px', color: 'var(--cardamom)', fontWeight: 600 }}>
+                    {mcpOtpSentInfo.message}
+                    {mcpOtpSentInfo.dev_otp ? ` (Dev OTP: ${mcpOtpSentInfo.dev_otp})` : ''}
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      className="input"
+                      placeholder="Enter 6-digit OTP"
+                      maxLength={6}
+                      value={mcpOtpCode}
+                      onChange={(e) => setMcpOtpCode(e.target.value)}
+                      style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.15em' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={mcpOtpCode.trim().length !== 6 || verifyMcpOtpMutation.isPending}
+                      onClick={() => verifyMcpOtpMutation.mutate()}
+                    >
+                      {verifyMcpOtpMutation.isPending ? 'Verifying...' : 'Verify'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mcpToken && (
+                <div
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: '12px',
+                    padding: '12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cardamom)' }}>
+                    ✓ MCP Bearer Token Ready
+                  </span>
+                  <code
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '11px',
+                      wordBreak: 'break-all',
+                      color: 'var(--ink-muted)',
+                    }}
+                  >
+                    {mcpToken}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(mcpToken);
+                      setMcpCopied(true);
+                    }}
+                  >
+                    {mcpCopied ? 'Copied Bearer Token ✓' : 'Copy Bearer Token'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

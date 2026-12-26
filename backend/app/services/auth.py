@@ -25,13 +25,14 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     return password_hasher.verify(plain_password, password_hash)
 
 
-def create_access_token(user_id: uuid.UUID) -> str:
+def create_access_token(user_id: uuid.UUID, expires_minutes: int | None = None) -> str:
     """Create a signed JWT access token for the given user ID."""
     now = datetime.now(timezone.utc)
+    ttl = expires_minutes if expires_minutes is not None else settings.JWT_EXPIRE_MINUTES
     payload = {
         "sub": str(user_id),
         "iat": now,
-        "exp": now + timedelta(minutes=settings.JWT_EXPIRE_MINUTES),
+        "exp": now + timedelta(minutes=ttl),
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 

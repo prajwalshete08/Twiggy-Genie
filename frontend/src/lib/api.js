@@ -89,6 +89,16 @@ export const authApi = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+  requestMcpOtp: (email) =>
+    apiFetch('/api/auth/mcp-otp/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  verifyMcpOtp: (email, otp) =>
+    apiFetch('/api/auth/mcp-otp/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, otp }),
+    }),
 };
 
 export const commerceApi = {
@@ -133,11 +143,12 @@ export const commerceApi = {
       method: 'POST',
       body: JSON.stringify(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
     }),
-  placeOrder: (confirmationId, deliveryAddress = null) =>
+  placeOrder: (confirmationId, deliveryAddress = null, highValueConfirmed = false) =>
     apiFetch('/api/orders', {
       method: 'POST',
       body: JSON.stringify({
         confirmation_id: confirmationId,
+        high_value_confirmed: highValueConfirmed,
         ...(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
       }),
     }),

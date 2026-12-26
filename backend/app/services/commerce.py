@@ -29,6 +29,11 @@ from app.schemas.commerce import (
     RestaurantMenuOut,
     RestaurantOut,
 )
+from app.services.guardrails import (
+    HIGH_VALUE_THRESHOLD_INR,
+    enforce_dish_guardrails,
+    enforce_high_value_guardrail,
+)
 from app.services.order_simulator import start_order_simulation
 
 CITY_CENTERS: dict[str, tuple[float, float]] = {
@@ -41,7 +46,6 @@ CITY_CENTERS: dict[str, tuple[float, float]] = {
 }
 
 PREVIEW_TTL_MINUTES = 10
-HIGH_VALUE_THRESHOLD_INR = 2000
 
 
 def get_user_coordinates(user: User) -> tuple[float, float]:
@@ -366,6 +370,8 @@ async def add_to_cart(
             detail=f"Restaurant '{dish.restaurant.name}' is currently closed and cannot take orders",
         )
 
+    enforce_dish_guardrails(user, dish)
+
     cart = await _load_or_create_cart(db, user)
     if cart.items and cart.restaurant_id and cart.restaurant_id != dish.restaurant_id:
         if not replace_cart:
@@ -501,6 +507,7 @@ async def place_order(
     user: User,
     confirmation_id: uuid.UUID,
     delivery_address: str | None = None,
+    high_value_confirmed: bool = False,
 ) -> OrderOut:
     """Place an order only when given a valid, unexpired, unused confirmation ID."""
     preview = await db.get(OrderPreview, confirmation_id)
@@ -545,6 +552,7 @@ async def place_order(
         )
 
     cart_out = _serialize_cart(cart, user)
+    enforce_high_value_guardrail(cart_out.total_amount, high_value_confirmed)
     address = (delivery_address or user.address or "").strip() or f"{user.city} (Default Delivery Address)"
 
     order = Order(

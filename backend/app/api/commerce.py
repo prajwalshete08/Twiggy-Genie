@@ -183,6 +183,7 @@ async def place_order(
         current_user,
         confirmation_id=payload.confirmation_id,
         delivery_address=payload.delivery_address,
+        high_value_confirmed=payload.high_value_confirmed,
     )
 
 

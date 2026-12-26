@@ -7,15 +7,19 @@ from app.api import api_router
 from app.config import settings
 from app.db.base import Base
 from app.db.session import engine
+from app.mcp_server import build_http_app, mcp as mcp_server
 from app.services.order_simulator import cancel_all_simulations
+
+mcp_http_app = build_http_app("streamable-http")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Ensure database tables exist on startup during local development."""
+    """Ensure database tables exist on startup and run the MCP session manager."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    yield
+    async with mcp_server.session_manager.run():
+        yield
     cancel_all_simulations()
     await engine.dispose()
 
@@ -37,3 +41,7 @@ app.include_router(api_router)
 async def health() -> dict[str, str]:
     """Liveness check endpoint."""
     return {"status": "ok"}
+
+
+# Mount Streamable HTTP MCP server at /mcp on the main FastAPI server.
+app.mount("/", mcp_http_app)

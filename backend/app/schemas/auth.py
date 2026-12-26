@@ -113,3 +113,41 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserProfile
+
+
+class McpOtpRequest(BaseModel):
+    """Payload to request a Gmail OTP for generating an MCP Bearer token."""
+
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class McpOtpRequestResponse(BaseModel):
+    """Response after issuing an MCP OTP."""
+
+    message: str
+    email: EmailStr
+    expires_in_seconds: int
+    delivery: str
+    dev_otp: str | None = None
+
+
+class McpOtpVerifyRequest(BaseModel):
+    """Payload to verify a 6-digit OTP and receive an MCP Bearer token."""
+
+    email: EmailStr
+    otp: str = Field(min_length=6, max_length=6)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+    @field_validator("otp")
+    @classmethod
+    def strip_otp(cls, value: str) -> str:
+        return value.strip()
