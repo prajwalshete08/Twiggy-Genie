@@ -151,3 +151,16 @@ class McpOtpVerifyRequest(BaseModel):
     @classmethod
     def strip_otp(cls, value: str) -> str:
         return value.strip()
+
+
+class McpTokenOut(BaseModel):
+    """Metadata for an issued MCP connector token."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    label: str
+    expires_at: datetime
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+    created_at: datetime

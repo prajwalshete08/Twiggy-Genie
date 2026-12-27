@@ -4,6 +4,7 @@ import RequireAuth from './auth/RequireAuth';
 
 const Login = lazy(() => import('./pages/Login'));
 const Genie = lazy(() => import('./pages/Genie'));
+const ConnectClaude = lazy(() => import('./pages/ConnectClaude'));
 
 function PageLoader() {
   return (
@@ -33,6 +34,14 @@ export default function App() {
             element={
               <RequireAuth>
                 <Genie />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/connect-claude"
+            element={
+              <RequireAuth>
+                <ConnectClaude />
               </RequireAuth>
             }
           />

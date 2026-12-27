@@ -238,6 +238,15 @@ async def _execute_tool(
         if name == "search_dishes":
             veg_raw = args.get("veg_type")
             veg_type = VegType(veg_raw) if veg_raw else None
+            jain_friendly = args.get("jain_friendly")
+            if user.diet.value == "veg":
+                veg_type = VegType.VEG
+            elif user.diet.value == "jain":
+                veg_type = VegType.VEG
+                jain_friendly = True
+            merged_allergens = list(
+                {*(args.get("exclude_allergens") or []), *(user.allergens or [])}
+            )
             items = await commerce_service.search_dishes(
                 db,
                 user,
@@ -246,10 +255,10 @@ async def _execute_tool(
                 city=args.get("city") or user.city,
                 cuisine=args.get("cuisine"),
                 veg_type=veg_type,
-                jain_friendly=args.get("jain_friendly"),
+                jain_friendly=jain_friendly,
                 max_price=args.get("max_price"),
                 max_spice=args.get("max_spice"),
-                exclude_allergens=args.get("exclude_allergens") or list(user.allergens or []),
+                exclude_allergens=merged_allergens,
                 max_eta=args.get("max_eta"),
                 open_only=bool(args.get("open_only", True)),
                 limit=min(int(args.get("limit", 12)), 30),

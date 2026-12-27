@@ -99,6 +99,11 @@ export const authApi = {
       method: 'POST',
       body: JSON.stringify({ email, otp }),
     }),
+  listMcpTokens: () => apiFetch('/api/auth/mcp-tokens'),
+  revokeMcpToken: (tokenId) =>
+    apiFetch(`/api/auth/mcp-tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export const commerceApi = {
@@ -122,7 +127,13 @@ export const commerceApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu${suffix}`);
   },
-  getCart: () => apiFetch('/api/cart'),
+  listCarts: () => apiFetch('/api/carts'),
+  getCart: (restaurantId = null) =>
+    apiFetch(
+      restaurantId
+        ? `/api/cart?restaurant_id=${encodeURIComponent(restaurantId)}`
+        : '/api/cart'
+    ),
   addToCart: (dishId, quantity = 1, replaceCart = false) =>
     apiFetch('/api/cart/items', {
       method: 'POST',
@@ -137,11 +148,20 @@ export const commerceApi = {
       method: 'PATCH',
       body: JSON.stringify({ quantity }),
     }),
-  clearCart: () => apiFetch('/api/cart', { method: 'DELETE' }),
-  previewOrder: (deliveryAddress = null) =>
+  clearCart: (restaurantId = null) =>
+    apiFetch(
+      restaurantId
+        ? `/api/cart?restaurant_id=${encodeURIComponent(restaurantId)}`
+        : '/api/cart',
+      { method: 'DELETE' }
+    ),
+  previewOrder: (deliveryAddress = null, restaurantId = null) =>
     apiFetch('/api/orders/preview', {
       method: 'POST',
-      body: JSON.stringify(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
+      body: JSON.stringify({
+        ...(deliveryAddress ? { delivery_address: deliveryAddress } : {}),
+        ...(restaurantId ? { restaurant_id: restaurantId } : {}),
+      }),
     }),
   placeOrder: (confirmationId, deliveryAddress = null, highValueConfirmed = false) =>
     apiFetch('/api/orders', {

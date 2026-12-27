@@ -18,8 +18,15 @@ import argparse
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
+import sys
 from typing import Annotated, Literal
 import uuid
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(_BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_DIR))
+os.chdir(_BACKEND_DIR)
 
 from fastapi import HTTPException
 from mcp.server.mcpserver import Context, MCPServer
@@ -31,6 +38,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 import uvicorn
 
+from app.config import settings
 from app.db.models import User, VegType
 from app.db.session import AsyncSessionLocal
 from app.schemas.auth import TokenResponse, UserProfile
@@ -44,6 +52,7 @@ from app.schemas.commerce import (
 )
 from app.services import auth as auth_service
 from app.services import commerce as commerce_service
+from app.services import mcp_auth as mcp_auth_service
 
 # Optional in-process token set by the `login` tool for stdio/single-session clients.
 _SESSION_AUTH_TOKEN: str | None = None
@@ -107,11 +116,12 @@ def _extract_bearer_token(ctx: Context | None) -> str | None:
                 scheme, _, token = value.partition(" ")
                 if scheme.lower() == "bearer" and token.strip():
                     return token.strip()
-    query_params = getattr(request, "query_params", None)
-    if query_params:
-        token_param = query_params.get("token", "").strip()
-        if token_param:
-            return token_param
+    if settings.ALLOW_QUERY_TOKEN:
+        query_params = getattr(request, "query_params", None)
+        if query_params:
+            token_param = query_params.get("token", "").strip()
+            if token_param:
+                return token_param
     return None
 
 
@@ -147,7 +157,7 @@ async def _resolve_current_user(db: AsyncSession, ctx: Context | None) -> User:
 
     if token:
         try:
-            user_id = auth_service.decode_access_token(token)
+            user_id = await mcp_auth_service.validate_mcp_jwt(db, token)
         except HTTPException as exc:
             raise ToolError(exc.detail) from exc
         user = await auth_service.get_user_by_id(db, user_id)
@@ -422,6 +432,10 @@ async def place_order(
     delivery_address: Annotated[
         str | None, Field(max_length=500, description="Optional delivery address override")
     ] = None,
+    high_value_confirmed: Annotated[
+        bool,
+        Field(description="Set true only after the user explicitly confirms an order above ₹2,000"),
+    ] = False,
 ) -> OrderOut:
     """Place an order using a valid confirmation_id from preview_order."""
     async with _db_session() as db:
@@ -432,6 +446,7 @@ async def place_order(
                 user,
                 confirmation_id=confirmation_id,
                 delivery_address=delivery_address,
+                high_value_confirmed=high_value_confirmed,
             )
         )
 
@@ -457,7 +472,7 @@ async def get_order(
 
 
 class _McpBearerAuthMiddleware(BaseHTTPMiddleware):
-    """Require a valid JWT (Bearer header or ?token= query param) on HTTP/SSE MCP requests."""
+    """Require a valid, unrevoked JWT on every HTTP/SSE MCP connection."""
 
     async def dispatch(self, request: Request, call_next):
         auth_header = request.headers.get("authorization", "")
@@ -465,19 +480,20 @@ class _McpBearerAuthMiddleware(BaseHTTPMiddleware):
         token = (
             header_token.strip()
             if scheme.lower() == "bearer" and header_token.strip()
-            else request.query_params.get("token", "").strip()
+            else (request.query_params.get("token", "").strip() if settings.ALLOW_QUERY_TOKEN else "")
         )
         if not token:
             return JSONResponse(
-                {"error": "Authentication required. Pass Authorization: Bearer <mcp_token> or ?token=<mcp_token>."},
+                {"error": "Authentication required. Pass Authorization: Bearer <mcp_token>."},
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
         try:
-            auth_service.decode_access_token(token)
-        except HTTPException:
+            async with _db_session() as db:
+                await mcp_auth_service.validate_mcp_jwt(db, token)
+        except HTTPException as exc:
             return JSONResponse(
-                {"error": "Invalid or expired MCP Bearer token."},
+                {"error": str(exc.detail)},
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )

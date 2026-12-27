@@ -87,7 +87,7 @@ export default function ChatPane({ user }) {
         { message: trimmed, history },
         (event) => {
           if (event.type === 'cart_updated') {
-            queryClient.invalidateQueries({ queryKey: ['cart'] });
+            queryClient.invalidateQueries({ queryKey: ['carts'] });
             queryClient.invalidateQueries({ queryKey: ['orders'] });
           } else if (event.type === 'token') {
             setMessages((prev) => {

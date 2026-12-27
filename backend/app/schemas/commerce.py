@@ -92,9 +92,10 @@ class CartOut(BaseModel):
 
 
 class OrderPreviewRequest(BaseModel):
-    """Optional delivery address override for order preview."""
+    """Optional delivery address or restaurant selection for order preview."""
 
     delivery_address: str | None = Field(default=None, max_length=500)
+    restaurant_id: str | None = Field(default=None, max_length=16)
 
 
 class OrderPreviewOut(BaseModel):

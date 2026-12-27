@@ -16,7 +16,12 @@ from app import mcp_server as mcp_module
 from app.db.base import Base
 from app.db.models import DietType, Dish, OrderPreview, Restaurant, User, VegType
 from app.services.auth import create_access_token, hash_password
-from app.services.mcp_auth import request_mcp_otp, verify_mcp_otp
+from app.services.mcp_auth import (
+    list_mcp_tokens,
+    request_mcp_otp,
+    revoke_mcp_token,
+    verify_mcp_otp,
+)
 
 
 @pytest_asyncio.fixture
@@ -326,3 +331,98 @@ async def test_mcp_gmail_otp_mint_and_http_connector_gate(mcp_env, monkeypatch) 
         )
         assert client.post(f"/mcp?token={minted_token}").status_code == 200
         assert client.post("/mcp?token=bad.token").status_code == 401
+
+        # ALLOW_QUERY_TOKEN=False must reject ?token= while allowing Bearer header
+        monkeypatch.setattr("app.mcp_server.settings.ALLOW_QUERY_TOKEN", False)
+        assert client.post(f"/mcp?token={minted_token}").status_code == 401
+        assert (
+            client.post("/mcp", headers={"Authorization": f"Bearer {minted_token}"}).status_code
+            == 200
+        )
+
+    # Revoking the token must immediately reject it with 401
+    async with mcp_env["session_factory"]() as db:
+        tokens = await list_mcp_tokens(db, mcp_env["user_a"])
+        assert len(tokens) == 1
+        await revoke_mcp_token(db, mcp_env["user_a"], tokens[0].id)
+
+    with TestClient(gated_app) as client:
+        assert (
+            client.post("/mcp", headers={"Authorization": f"Bearer {minted_token}"}).status_code
+            == 401
+        )
+
+
+@pytest.mark.asyncio
+async def test_mcp_otp_lockout_after_5_failed_attempts(mcp_env, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.mcp_auth.settings.SMTP_USER", "")
+    monkeypatch.setattr("app.services.mcp_auth.settings.SMTP_APP_PASSWORD", "")
+
+    async with mcp_env["session_factory"]() as db:
+        otp_res = await request_mcp_otp(db, "asha@example.com")
+        for _ in range(4):
+            with pytest.raises(HTTPException) as exc_info:
+                await verify_mcp_otp(db, "asha@example.com", "000000")
+            assert exc_info.value.status_code == 400
+
+        # 5th failed attempt locks out the OTP with 429
+        with pytest.raises(HTTPException) as lock_exc:
+            await verify_mcp_otp(db, "asha@example.com", "000000")
+        assert lock_exc.value.status_code == 429
+
+        # Even the real OTP no longer works once locked out
+        with pytest.raises(HTTPException) as after_exc:
+            await verify_mcp_otp(db, "asha@example.com", otp_res.dev_otp)
+        assert after_exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_separate_carts_per_restaurant(mcp_env, monkeypatch) -> None:
+    from app.services import commerce as commerce_service
+
+    async with mcp_env["session_factory"]() as db:
+        rest_b = Restaurant(
+            id="R003",
+            name="South Kitchen",
+            city="Bengaluru",
+            cuisine="South Indian",
+            description="Fresh dosas.",
+            lat=12.9716,
+            lng=77.5946,
+            rating=4.5,
+            open_hours="08:00-22:00",
+            is_open=True,
+            price_band=1,
+        )
+        dish_b = Dish(
+            id="D0003",
+            restaurant_id="R003",
+            name="Masala Dosa",
+            veg_type=VegType.VEG,
+            jain_friendly=False,
+            spice_level=2,
+            allergens=[],
+            price=140,
+            prep_minutes=12,
+            rating=4.6,
+        )
+        db.add_all([rest_b, dish_b])
+        await db.commit()
+
+        user = mcp_env["user_a"]
+        await commerce_service.add_to_cart(db, user, "D0001", quantity=1)
+        await commerce_service.add_to_cart(db, user, "D0003", quantity=2)
+
+        carts = await commerce_service.list_carts(db, user)
+        assert len(carts) == 2
+        by_rest = {c.restaurant_id: c for c in carts}
+        assert by_rest["R001"].total_amount == 320
+        assert by_rest["R003"].total_amount == 280
+
+        # Ordering from R001 keeps R003's cart intact
+        preview = await commerce_service.preview_order(db, user, restaurant_id="R001")
+        await commerce_service.place_order(db, user, confirmation_id=preview.confirmation_id)
+
+        remaining = await commerce_service.list_carts(db, user)
+        assert len(remaining) == 1
+        assert remaining[0].restaurant_id == "R003"

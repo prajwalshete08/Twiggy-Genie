@@ -6,15 +6,26 @@ import hmac
 import logging
 import secrets
 import smtplib
+import uuid
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import McpOtpCode
-from app.schemas.auth import McpOtpRequestResponse, TokenResponse, UserProfile
-from app.services.auth import create_access_token, get_user_by_email, get_user_by_id
+from app.db.models import McpOtpCode, McpToken, User
+from app.schemas.auth import (
+    McpOtpRequestResponse,
+    McpTokenOut,
+    TokenResponse,
+    UserProfile,
+)
+from app.services.auth import (
+    create_access_token,
+    decode_token_payload,
+    get_user_by_email,
+    get_user_by_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,9 +142,19 @@ async def verify_mcp_otp(db: AsyncSession, email: str, otp: str) -> TokenRespons
 
     expected_hash = _hash_otp(normalized_email, otp)
     if not hmac.compare_digest(record.otp_hash, expected_hash):
+        record.attempts = (record.attempts or 0) + 1
+        if record.attempts >= settings.MCP_OTP_MAX_ATTEMPTS:
+            record.used_at = now
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed OTP attempts. Request a new code.",
+            )
+        remaining = settings.MCP_OTP_MAX_ATTEMPTS - record.attempts
+        await db.commit()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid OTP code.",
+            detail=f"Invalid OTP code. {remaining} attempt(s) remaining.",
         )
 
     user = await get_user_by_id(db, record.user_id)
@@ -143,11 +164,84 @@ async def verify_mcp_otp(db: AsyncSession, email: str, otp: str) -> TokenRespons
             detail="User account not found.",
         )
 
+    token_id = uuid.uuid4()
+    token_expires_at = now + timedelta(minutes=settings.MCP_TOKEN_EXPIRE_MINUTES)
+    db.add(
+        McpToken(
+            id=token_id,
+            user_id=user.id,
+            label="Gmail OTP Connector",
+            expires_at=token_expires_at,
+        )
+    )
     record.used_at = now
     await db.commit()
 
-    token = create_access_token(user.id, expires_minutes=settings.MCP_TOKEN_EXPIRE_MINUTES)
+    token = create_access_token(
+        user.id,
+        expires_minutes=settings.MCP_TOKEN_EXPIRE_MINUTES,
+        scope="mcp",
+        jti=token_id,
+    )
     return TokenResponse(
         access_token=token,
         user=UserProfile.model_validate(user),
     )
+
+
+async def list_mcp_tokens(db: AsyncSession, user: User) -> list[McpTokenOut]:
+    """List MCP connector tokens issued to the user, newest first."""
+    stmt = (
+        select(McpToken)
+        .where(McpToken.user_id == user.id)
+        .order_by(McpToken.created_at.desc())
+    )
+    rows = (await db.execute(stmt)).scalars().all()
+    return [McpTokenOut.model_validate(row) for row in rows]
+
+
+async def revoke_mcp_token(db: AsyncSession, user: User, token_id: uuid.UUID) -> McpTokenOut:
+    """Revoke a specific MCP connector token owned by the user."""
+    token_row = await db.get(McpToken, token_id)
+    if token_row is None or token_row.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="MCP token not found.",
+        )
+    if token_row.revoked_at is None:
+        token_row.revoked_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(token_row)
+    return McpTokenOut.model_validate(token_row)
+
+
+async def validate_mcp_jwt(db: AsyncSession, token: str) -> uuid.UUID:
+    """Validate an MCP JWT, checking revocation if it carries a jti."""
+    payload = decode_token_payload(token)
+    try:
+        user_id = uuid.UUID(payload["sub"])
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired MCP token.",
+        ) from exc
+
+    jti_raw = payload.get("jti")
+    if jti_raw:
+        try:
+            jti = uuid.UUID(str(jti_raw))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid MCP token ID.",
+            ) from exc
+        token_row = await db.get(McpToken, jti)
+        if token_row is None or token_row.revoked_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="This MCP token has been revoked.",
+            )
+        token_row.last_used_at = datetime.now(timezone.utc)
+        await db.commit()
+
+    return user_id

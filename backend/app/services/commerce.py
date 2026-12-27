@@ -282,22 +282,48 @@ async def get_restaurant_menu(
     return RestaurantMenuOut(restaurant=rest_out, dishes=dish_outs)
 
 
-async def _load_or_create_cart(db: AsyncSession, user: User) -> Cart:
+async def _load_or_create_cart(
+    db: AsyncSession,
+    user: User,
+    restaurant_id: str | None = None,
+) -> Cart:
+    base_opts = (
+        selectinload(Cart.restaurant),
+        selectinload(Cart.items).selectinload(CartItem.dish),
+    )
+    if restaurant_id is not None:
+        stmt = (
+            select(Cart)
+            .where(Cart.user_id == user.id, Cart.restaurant_id == restaurant_id.strip())
+            .options(*base_opts)
+        )
+        cart = (await db.execute(stmt)).scalar_one_or_none()
+        if cart is None:
+            cart = Cart(user_id=user.id, restaurant_id=restaurant_id.strip())
+            db.add(cart)
+            await db.commit()
+            cart = (await db.execute(stmt)).scalar_one()
+        return cart
+
     stmt = (
         select(Cart)
         .where(Cart.user_id == user.id)
-        .options(
-            selectinload(Cart.restaurant),
-            selectinload(Cart.items).selectinload(CartItem.dish),
-        )
+        .options(*base_opts)
+        .order_by(Cart.updated_at.desc())
     )
-    cart = (await db.execute(stmt)).scalar_one_or_none()
-    if cart is None:
-        cart = Cart(user_id=user.id)
-        db.add(cart)
-        await db.commit()
-        cart = (await db.execute(stmt)).scalar_one()
-    return cart
+    carts = (await db.execute(stmt)).scalars().all()
+    for candidate in carts:
+        if candidate.items:
+            return candidate
+    if carts:
+        return carts[0]
+
+    cart = Cart(user_id=user.id)
+    db.add(cart)
+    await db.commit()
+    return (
+        await db.execute(select(Cart).where(Cart.id == cart.id).options(*base_opts))
+    ).scalar_one()
 
 
 def _serialize_cart(cart: Cart, user: User) -> CartOut:
@@ -338,9 +364,28 @@ def _serialize_cart(cart: Cart, user: User) -> CartOut:
     )
 
 
-async def get_cart(db: AsyncSession, user: User) -> CartOut:
-    """Return the authenticated user's current cart."""
-    cart = await _load_or_create_cart(db, user)
+async def list_carts(db: AsyncSession, user: User) -> list[CartOut]:
+    """Return all active (non-empty) per-restaurant carts for the user."""
+    stmt = (
+        select(Cart)
+        .where(Cart.user_id == user.id)
+        .options(
+            selectinload(Cart.restaurant),
+            selectinload(Cart.items).selectinload(CartItem.dish),
+        )
+        .order_by(Cart.updated_at.desc())
+    )
+    carts = (await db.execute(stmt)).scalars().all()
+    return [_serialize_cart(c, user) for c in carts if c.items]
+
+
+async def get_cart(
+    db: AsyncSession,
+    user: User,
+    restaurant_id: str | None = None,
+) -> CartOut:
+    """Return the user's cart for a restaurant (or most recent active cart)."""
+    cart = await _load_or_create_cart(db, user, restaurant_id=restaurant_id)
     return _serialize_cart(cart, user)
 
 
@@ -351,7 +396,7 @@ async def add_to_cart(
     quantity: int = 1,
     replace_cart: bool = False,
 ) -> CartOut:
-    """Add a dish to the user's cart, blocking closed restaurants."""
+    """Add a dish to the restaurant's dedicated cart, blocking closed restaurants & guardrails."""
     dish_stmt = (
         select(Dish)
         .where(Dish.id == dish_id.strip())
@@ -372,17 +417,11 @@ async def add_to_cart(
 
     enforce_dish_guardrails(user, dish)
 
-    cart = await _load_or_create_cart(db, user)
-    if cart.items and cart.restaurant_id and cart.restaurant_id != dish.restaurant_id:
-        if not replace_cart:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Cart already contains items from another restaurant. Clear cart or set replace_cart=true.",
-            )
+    cart = await _load_or_create_cart(db, user, restaurant_id=dish.restaurant_id)
+    if replace_cart and cart.items:
         cart.items.clear()
         await db.flush()
 
-    cart.restaurant_id = dish.restaurant_id
     existing = next((i for i in cart.items if i.dish_id == dish.id), None)
     if existing is not None:
         existing.quantity += quantity
@@ -390,7 +429,7 @@ async def add_to_cart(
         cart.items.append(CartItem(dish_id=dish.id, quantity=quantity))
 
     await db.commit()
-    return await get_cart(db, user)
+    return await get_cart(db, user, restaurant_id=dish.restaurant_id)
 
 
 async def update_cart_item(
@@ -399,42 +438,101 @@ async def update_cart_item(
     dish_id: str,
     quantity: int,
 ) -> CartOut:
-    """Set quantity for a dish in the user's cart (0 removes it)."""
-    cart = await _load_or_create_cart(db, user)
-    target = next((i for i in cart.items if i.dish_id == dish_id.strip()), None)
-    if target is None:
+    """Set quantity for a dish in its restaurant cart (0 removes it)."""
+    stmt = (
+        select(Cart)
+        .where(Cart.user_id == user.id)
+        .options(
+            selectinload(Cart.restaurant),
+            selectinload(Cart.items).selectinload(CartItem.dish),
+        )
+    )
+    carts = (await db.execute(stmt)).scalars().all()
+    cart: Cart | None = None
+    target: CartItem | None = None
+    cleaned_dish_id = dish_id.strip()
+    for candidate in carts:
+        found = next((i for i in candidate.items if i.dish_id == cleaned_dish_id), None)
+        if found is not None:
+            cart = candidate
+            target = found
+            break
+
+    if cart is None or target is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Dish '{dish_id}' is not in your cart",
         )
 
+    rest_id = cart.restaurant_id
     if quantity <= 0:
         cart.items.remove(target)
         if not cart.items:
-            cart.restaurant_id = None
+            await db.delete(cart)
+            await db.commit()
+            return CartOut(
+                id=cart.id,
+                restaurant_id=None,
+                restaurant_name=None,
+                is_open=None,
+                items=[],
+                total_amount=0,
+                eta_minutes=None,
+            )
     else:
+        enforce_dish_guardrails(user, target.dish)
         target.quantity = quantity
 
     await db.commit()
-    return await get_cart(db, user)
+    return await get_cart(db, user, restaurant_id=rest_id)
 
 
-async def clear_cart(db: AsyncSession, user: User) -> CartOut:
-    """Remove all items from the user's cart."""
-    cart = await _load_or_create_cart(db, user)
-    cart.items.clear()
-    cart.restaurant_id = None
+async def clear_cart(
+    db: AsyncSession,
+    user: User,
+    restaurant_id: str | None = None,
+) -> CartOut:
+    """Remove items from one restaurant cart (or all carts if restaurant_id is omitted)."""
+    if restaurant_id is not None:
+        cart = await _load_or_create_cart(db, user, restaurant_id=restaurant_id)
+        cart_id = cart.id
+        await db.delete(cart)
+        await db.commit()
+        return CartOut(
+            id=cart_id,
+            restaurant_id=None,
+            restaurant_name=None,
+            is_open=None,
+            items=[],
+            total_amount=0,
+            eta_minutes=None,
+        )
+
+    stmt = select(Cart).where(Cart.user_id == user.id)
+    carts = (await db.execute(stmt)).scalars().all()
+    last_id = carts[0].id if carts else uuid.uuid4()
+    for c in carts:
+        await db.delete(c)
     await db.commit()
-    return await get_cart(db, user)
+    return CartOut(
+        id=last_id,
+        restaurant_id=None,
+        restaurant_name=None,
+        is_open=None,
+        items=[],
+        total_amount=0,
+        eta_minutes=None,
+    )
 
 
 async def preview_order(
     db: AsyncSession,
     user: User,
     delivery_address: str | None = None,
+    restaurant_id: str | None = None,
 ) -> OrderPreviewOut:
-    """Validate the cart and issue a short-lived confirmation ID for place_order."""
-    cart = await _load_or_create_cart(db, user)
+    """Validate the restaurant cart and issue a short-lived confirmation ID for place_order."""
+    cart = await _load_or_create_cart(db, user, restaurant_id=restaurant_id)
     if not cart.items or cart.restaurant is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -534,7 +632,7 @@ async def place_order(
             detail="confirmation_id has expired. Call preview_order again.",
         )
 
-    cart = await _load_or_create_cart(db, user)
+    cart = await _load_or_create_cart(db, user, restaurant_id=preview.restaurant_id)
     if not cart.items or cart.restaurant is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -574,8 +672,7 @@ async def place_order(
         ],
     )
     preview.used_at = now
-    cart.items.clear()
-    cart.restaurant_id = None
+    await db.delete(cart)
 
     db.add(order)
     await db.commit()

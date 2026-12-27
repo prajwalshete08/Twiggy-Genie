@@ -115,13 +115,23 @@ async def list_dishes(
     )
 
 
+@router.get("/carts", response_model=list[CartOut])
+async def list_carts(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[CartOut]:
+    """List all active per-restaurant carts for the authenticated user."""
+    return await commerce.list_carts(db, current_user)
+
+
 @router.get("/cart", response_model=CartOut)
 async def get_cart(
+    restaurant_id: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CartOut:
-    """Get the authenticated user's current cart."""
-    return await commerce.get_cart(db, current_user)
+    """Get the authenticated user's cart (optionally filtered by restaurant_id)."""
+    return await commerce.get_cart(db, current_user, restaurant_id=restaurant_id)
 
 
 @router.post("/cart/items", response_model=CartOut)
@@ -153,11 +163,12 @@ async def update_cart_item(
 
 @router.delete("/cart", response_model=CartOut)
 async def clear_cart(
+    restaurant_id: str | None = None,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> CartOut:
-    """Clear all items from the user's cart."""
-    return await commerce.clear_cart(db, current_user)
+    """Clear a specific restaurant cart, or all carts if restaurant_id is omitted."""
+    return await commerce.clear_cart(db, current_user, restaurant_id=restaurant_id)
 
 
 @router.post("/orders/preview", response_model=OrderPreviewOut)
@@ -168,7 +179,13 @@ async def preview_order(
 ) -> OrderPreviewOut:
     """Preview the current cart and generate a confirmation_id for placing an order."""
     delivery_address = payload.delivery_address if payload else None
-    return await commerce.preview_order(db, current_user, delivery_address=delivery_address)
+    restaurant_id = payload.restaurant_id if payload else None
+    return await commerce.preview_order(
+        db,
+        current_user,
+        delivery_address=delivery_address,
+        restaurant_id=restaurant_id,
+    )
 
 
 @router.post("/orders", response_model=OrderOut, status_code=status.HTTP_201_CREATED)

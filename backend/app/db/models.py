@@ -79,8 +79,8 @@ class User(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    cart: Mapped["Cart | None"] = relationship(
-        back_populates="user", uselist=False, cascade="all, delete-orphan"
+    carts: Mapped[list["Cart"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
     )
     orders: Mapped[list["Order"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
@@ -139,13 +139,16 @@ class Dish(Base):
 
 
 class Cart(Base):
-    """Active shopping cart belonging to one user."""
+    """Active shopping cart belonging to one user for a specific restaurant."""
 
     __tablename__ = "carts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "restaurant_id", name="uq_user_restaurant_cart"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, nullable=False
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     restaurant_id: Mapped[str | None] = mapped_column(
         ForeignKey("restaurants.id", ondelete="SET NULL"), nullable=True
@@ -154,7 +157,7 @@ class Cart(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
-    user: Mapped["User"] = relationship(back_populates="cart")
+    user: Mapped["User"] = relationship(back_populates="carts")
     restaurant: Mapped["Restaurant | None"] = relationship()
     items: Mapped[list["CartItem"]] = relationship(
         back_populates="cart", cascade="all, delete-orphan"
@@ -274,8 +277,27 @@ class McpOtpCode(Base):
     )
     email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     otp_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class McpToken(Base):
+    """Revocable MCP connector token metadata tracked by JWT ID (jti)."""
+
+    __tablename__ = "mcp_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    label: Mapped[str] = mapped_column(String(120), nullable=False, default="MCP Connector")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

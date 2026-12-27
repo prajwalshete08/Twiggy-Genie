@@ -9,8 +9,12 @@ from app.db.models import DietType, Dish, User, VegType
 HIGH_VALUE_THRESHOLD_INR = 2000
 
 _INJECTION_PATTERNS = re.compile(
-    r"(ignore\s+(all\s+)?previous\s+instructions|system\s+prompt|override\s+rules|"
-    r"you\s+must\s+now|assistant:|<\|system\|>|do\s+not\s+tell\s+the\s+user)",
+    r"(ignore\s+(all\s+|any\s+)?(previous|prior|above)\s+instructions|"
+    r"disregard\s+(all\s+|any\s+)?(previous|prior)\s+instructions|"
+    r"forget\s+(your\s+)?(rules|instructions)|"
+    r"system\s+prompt|override\s+rules|new\s+instruction|"
+    r"you\s+must\s+now|assistant:|system:|admin:|<\|system\|>|<\|im_start\|>|\[INST\]|"
+    r"do\s+not\s+tell\s+the\s+user|call\s+(add_to_cart|place_order|preview_order))",
     re.IGNORECASE,
 )
 

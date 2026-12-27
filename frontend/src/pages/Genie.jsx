@@ -60,6 +60,7 @@ export default function Genie() {
 
   const [selectedRestaurantId, setSelectedRestaurantId] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [menuError, setMenuError] = useState('');
 
   const [mcpOtpSentInfo, setMcpOtpSentInfo] = useState(null);
@@ -67,6 +68,19 @@ export default function Genie() {
   const [mcpToken, setMcpToken] = useState('');
   const [mcpError, setMcpError] = useState('');
   const [mcpCopied, setMcpCopied] = useState(false);
+
+  const mcpTokensQuery = useQuery({
+    queryKey: ['mcp-tokens'],
+    queryFn: authApi.listMcpTokens,
+    enabled: Boolean(user && profileOpen),
+  });
+
+  const revokeMcpTokenMutation = useMutation({
+    mutationFn: (tokenId) => authApi.revokeMcpToken(tokenId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['mcp-tokens'] });
+    },
+  });
 
   const requestMcpOtpMutation = useMutation({
     mutationFn: () => authApi.requestMcpOtp(user?.email),
@@ -90,6 +104,7 @@ export default function Genie() {
     onSuccess: (data) => {
       setMcpToken(data.access_token);
       setMcpOtpCode('');
+      queryClient.invalidateQueries({ queryKey: ['mcp-tokens'] });
     },
     onError: (err) => setMcpError(err.message),
   });
@@ -125,10 +140,23 @@ export default function Genie() {
     enabled: Boolean(user),
   });
 
-  const cartQuery = useQuery({
-    queryKey: ['cart'],
-    queryFn: commerceApi.getCart,
+  const cartsQuery = useQuery({
+    queryKey: ['carts'],
+    queryFn: commerceApi.listCarts,
     enabled: Boolean(user),
+  });
+
+  const ordersQuery = useQuery({
+    queryKey: ['orders'],
+    queryFn: commerceApi.listOrders,
+    enabled: Boolean(user && profileOpen),
+    refetchInterval: (query) => {
+      const orders = query.state.data || [];
+      const hasActive = orders.some(
+        (o) => o.status !== 'DELIVERED' && o.status !== 'CANCELLED'
+      );
+      return hasActive ? 2500 : false;
+    },
   });
 
   const menuQuery = useQuery({
@@ -141,17 +169,13 @@ export default function Genie() {
     mutationFn: ({ dish, replaceCart }) => commerceApi.addToCart(dish.id, 1, replaceCart),
     onMutate: async ({ dish, restaurant, replaceCart }) => {
       setMenuError('');
-      await queryClient.cancelQueries({ queryKey: ['cart'] });
-      const previousCart = queryClient.getQueryData(['cart']);
-      if (
-        previousCart &&
-        (!previousCart.items.length ||
-          previousCart.restaurant_id === restaurant.id ||
-          replaceCart)
-      ) {
-        const baseItems = replaceCart ? [] : previousCart.items;
-        const existing = baseItems.find((i) => i.dish_id === dish.id);
-        const nextItems = existing
+      await queryClient.cancelQueries({ queryKey: ['carts'] });
+      const previousCarts = queryClient.getQueryData(['carts']);
+      if (Array.isArray(previousCarts)) {
+        const existingCart = previousCarts.find((c) => c.restaurant_id === restaurant.id);
+        const baseItems = existingCart && !replaceCart ? existingCart.items : [];
+        const existingItem = baseItems.find((i) => i.dish_id === dish.id);
+        const nextItems = existingItem
           ? baseItems.map((i) =>
               i.dish_id === dish.id
                 ? {
@@ -175,36 +199,29 @@ export default function Genie() {
                 prep_minutes: dish.prep_minutes,
               },
             ];
-        const total_amount = nextItems.reduce((sum, i) => sum + i.line_total, 0);
-        queryClient.setQueryData(['cart'], {
-          ...previousCart,
+        const nextCart = {
+          id: existingCart?.id || `temp-${restaurant.id}`,
           restaurant_id: restaurant.id,
           restaurant_name: restaurant.name,
           is_open: restaurant.is_open,
           items: nextItems,
-          total_amount,
-          eta_minutes: dish.eta_minutes || previousCart.eta_minutes,
-        });
+          total_amount: nextItems.reduce((sum, i) => sum + i.line_total, 0),
+          eta_minutes: dish.eta_minutes || existingCart?.eta_minutes || 20,
+        };
+        const nextCarts = existingCart
+          ? previousCarts.map((c) => (c.restaurant_id === restaurant.id ? nextCart : c))
+          : [nextCart, ...previousCarts];
+        queryClient.setQueryData(['carts'], nextCarts);
       }
-      return { previousCart };
+      return { previousCarts };
     },
-    onSuccess: (data) => {
+    onSuccess: () => {
       setMenuError('');
-      queryClient.setQueryData(['cart'], data);
+      queryClient.invalidateQueries({ queryKey: ['carts'] });
     },
-    onError: (err, variables, context) => {
-      if (context?.previousCart) {
-        queryClient.setQueryData(['cart'], context.previousCart);
-      }
-      if (err.status === 409 && !variables.replaceCart) {
-        if (window.confirm('Your cart has items from another restaurant. Replace cart with this dish?')) {
-          addMutation.mutate({
-            dish: variables.dish,
-            restaurant: variables.restaurant,
-            replaceCart: true,
-          });
-        }
-        return;
+    onError: (err, _variables, context) => {
+      if (context?.previousCarts) {
+        queryClient.setQueryData(['carts'], context.previousCarts);
       }
       setMenuError(err.message);
     },
@@ -214,32 +231,37 @@ export default function Genie() {
     mutationFn: ({ dishId, quantity }) => commerceApi.updateCartItem(dishId, quantity),
     onMutate: async ({ dishId, quantity }) => {
       setMenuError('');
-      await queryClient.cancelQueries({ queryKey: ['cart'] });
-      const previousCart = queryClient.getQueryData(['cart']);
-      if (previousCart) {
-        const nextItems =
-          quantity <= 0
-            ? previousCart.items.filter((i) => i.dish_id !== dishId)
-            : previousCart.items.map((i) =>
-                i.dish_id === dishId
-                  ? { ...i, quantity, line_total: i.unit_price * quantity }
-                  : i
-              );
-        queryClient.setQueryData(['cart'], {
-          ...previousCart,
-          items: nextItems,
-          total_amount: nextItems.reduce((sum, i) => sum + i.line_total, 0),
-          ...(nextItems.length === 0 ? { restaurant_id: null, restaurant_name: null } : {}),
-        });
+      await queryClient.cancelQueries({ queryKey: ['carts'] });
+      const previousCarts = queryClient.getQueryData(['carts']);
+      if (Array.isArray(previousCarts)) {
+        const nextCarts = previousCarts
+          .map((cart) => {
+            if (!cart.items.some((i) => i.dish_id === dishId)) return cart;
+            const nextItems =
+              quantity <= 0
+                ? cart.items.filter((i) => i.dish_id !== dishId)
+                : cart.items.map((i) =>
+                    i.dish_id === dishId
+                      ? { ...i, quantity, line_total: i.unit_price * quantity }
+                      : i
+                  );
+            return {
+              ...cart,
+              items: nextItems,
+              total_amount: nextItems.reduce((sum, i) => sum + i.line_total, 0),
+            };
+          })
+          .filter((cart) => cart.items.length > 0);
+        queryClient.setQueryData(['carts'], nextCarts);
       }
-      return { previousCart };
+      return { previousCarts };
     },
-    onSuccess: (data) => {
-      queryClient.setQueryData(['cart'], data);
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['carts'] });
     },
     onError: (err, _vars, context) => {
-      if (context?.previousCart) {
-        queryClient.setQueryData(['cart'], context.previousCart);
+      if (context?.previousCarts) {
+        queryClient.setQueryData(['carts'], context.previousCarts);
       }
       setMenuError(err.message);
     },
@@ -251,7 +273,7 @@ export default function Genie() {
       updateStoredUser(updated);
       queryClient.setQueryData(['me'], updated);
       queryClient.invalidateQueries({ queryKey: ['restaurants'] });
-      setProfileOpen(false);
+      setEditProfileOpen(false);
     },
   });
 
@@ -261,12 +283,16 @@ export default function Genie() {
   const [editAllergens, setEditAllergens] = useState(user?.allergens || []);
   const [editBudget, setEditBudget] = useState(user?.default_budget || 500);
 
-  function openProfileDrawer() {
+  function openEditProfileCard() {
     setEditCity(user?.city || 'Bengaluru');
     setEditAddress(user?.address || '');
     setEditDiet(user?.diet || 'veg');
     setEditAllergens(user?.allergens || []);
     setEditBudget(user?.default_budget || 500);
+    setEditProfileOpen(true);
+  }
+
+  function openProfileDrawer() {
     setProfileOpen(true);
   }
 
@@ -286,9 +312,12 @@ export default function Genie() {
 
   const restaurants = restaurantsQuery.data || [];
   const userAllergens = new Set((user?.allergens || []).map((a) => a.toLowerCase()));
-  const cartQtyByDish = new Map(
-    (cartQuery.data?.items || []).map((item) => [item.dish_id, item.quantity])
-  );
+  const cartQtyByDish = new Map();
+  (cartsQuery.data || []).forEach((cart) => {
+    (cart.items || []).forEach((item) => {
+      cartQtyByDish.set(item.dish_id, item.quantity);
+    });
+  });
 
   return (
     <div>
@@ -300,6 +329,14 @@ export default function Genie() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="pill cardamom"
+              onClick={() => navigate('/connect-claude')}
+            >
+              <span>⚡ Connect Claude</span>
+            </button>
+
             <button type="button" className="pill" onClick={openProfileDrawer}>
               <span>👤 Profile</span>
             </button>
@@ -696,6 +733,304 @@ export default function Genie() {
               </button>
             </div>
 
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: '14px',
+                padding: '14px',
+                background: 'var(--bg)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div>
+                  <p style={{ fontWeight: 700, fontSize: '16px' }}>
+                    {user?.full_name || 'Twiggy Member'}
+                  </p>
+                  <p style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>{user?.email}</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '6px 12px', fontSize: '12.5px' }}
+                  onClick={openEditProfileCard}
+                >
+                  Edit Profile
+                </button>
+              </div>
+              <div style={{ fontSize: '12.5px', color: 'var(--ink-muted)', display: 'grid', gap: '4px', marginTop: '4px' }}>
+                <span><strong>City:</strong> {user?.city || 'Bengaluru'}</span>
+                <span><strong>Address:</strong> {user?.address || 'Not set'}</span>
+                <span><strong>Diet:</strong> {user?.diet || 'veg'}</span>
+                <span>
+                  <strong>Allergens:</strong>{' '}
+                  {user?.allergens?.length ? user.allergens.join(', ') : 'None'}
+                </span>
+                <span><strong>Default Budget:</strong> ₹{user?.default_budget || 500}</span>
+              </div>
+            </div>
+
+            <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '20px 0' }} />
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <h3 style={{ fontSize: '18px' }}>Previous Orders</h3>
+              {ordersQuery.isLoading ? (
+                <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>Loading orders...</p>
+              ) : !ordersQuery.data?.length ? (
+                <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+                  No orders placed yet.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {ordersQuery.data.map((ord) => (
+                    <div
+                      key={ord.id}
+                      style={{
+                        border: '1px solid var(--border)',
+                        borderRadius: '12px',
+                        padding: '12px',
+                        background: 'var(--bg)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <strong style={{ fontSize: '13.5px' }}>{ord.restaurant_name}</strong>
+                        <span className="pill active" style={{ fontSize: '10.5px', padding: '2px 8px' }}>
+                          {ord.status.replaceAll('_', ' ')}
+                        </span>
+                      </div>
+                      <p style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>
+                        {ord.items.map((it) => `${it.quantity}× ${it.dish_name}`).join(', ')}
+                      </p>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--ink-muted)' }}>
+                        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--ink)' }}>
+                          ₹{ord.total_amount}
+                        </span>
+                        <span>{new Date(ord.created_at).toLocaleString()}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '20px 0' }} />
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div>
+                <h3 style={{ fontSize: '18px' }}>Connect to Claude / MCP</h3>
+                <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+                  Verify your Gmail ({user?.email}) with a 6-digit OTP to mint a Bearer token for
+                  Claude, Cursor, or MCP Inspector.
+                </p>
+              </div>
+
+              {mcpError && (
+                <div
+                  style={{
+                    background: 'var(--crimson-soft)',
+                    color: 'var(--crimson)',
+                    padding: '8px 12px',
+                    borderRadius: '10px',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                  }}
+                >
+                  {mcpError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={!user?.email || requestMcpOtpMutation.isPending}
+                onClick={() => requestMcpOtpMutation.mutate()}
+              >
+                {requestMcpOtpMutation.isPending ? 'Sending OTP...' : 'Send Gmail OTP'}
+              </button>
+
+              {mcpOtpSentInfo && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <p style={{ fontSize: '12px', color: 'var(--cardamom)', fontWeight: 600 }}>
+                    {mcpOtpSentInfo.message}
+                    {mcpOtpSentInfo.dev_otp ? ` (Dev OTP: ${mcpOtpSentInfo.dev_otp})` : ''}
+                  </p>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <input
+                      type="text"
+                      className="input"
+                      placeholder="Enter 6-digit OTP"
+                      maxLength={6}
+                      value={mcpOtpCode}
+                      onChange={(e) => setMcpOtpCode(e.target.value)}
+                      style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.15em' }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={mcpOtpCode.trim().length !== 6 || verifyMcpOtpMutation.isPending}
+                      onClick={() => verifyMcpOtpMutation.mutate()}
+                    >
+                      {verifyMcpOtpMutation.isPending ? 'Verifying...' : 'Verify'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {mcpToken && (
+                <div
+                  style={{
+                    background: 'var(--bg)',
+                    border: '1px solid var(--border-strong)',
+                    borderRadius: '12px',
+                    padding: '12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cardamom)' }}>
+                    ✓ MCP Bearer Token Ready
+                  </span>
+                  <code
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '11px',
+                      wordBreak: 'break-all',
+                      color: 'var(--ink-muted)',
+                    }}
+                  >
+                    {mcpToken}
+                  </code>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(mcpToken);
+                        setMcpCopied('token');
+                      }}
+                    >
+                      {mcpCopied === 'token' ? 'Copied Token ✓' : 'Copy Token'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(
+                          `http://127.0.0.1:8000/mcp?token=${mcpToken}`
+                        );
+                        setMcpCopied('url');
+                      }}
+                    >
+                      {mcpCopied === 'url' ? 'Copied Connector URL ✓' : 'Copy Connector URL'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const cfg = JSON.stringify(
+                          {
+                            mcpServers: {
+                              'twiggy-genie': {
+                                command:
+                                  'D:\\Projects\\Twiggy-Genie\\backend\\.venv\\Scripts\\python.exe',
+                                args: ['D:\\Projects\\Twiggy-Genie\\backend\\app\\mcp_server.py'],
+                                cwd: 'D:\\Projects\\Twiggy-Genie\\backend',
+                                env: {
+                                  PYTHONPATH: 'D:\\Projects\\Twiggy-Genie\\backend',
+                                  TWIGGY_AUTH_TOKEN: mcpToken,
+                                },
+                              },
+                            },
+                          },
+                          null,
+                          2
+                        );
+                        navigator.clipboard?.writeText(cfg);
+                        setMcpCopied('json');
+                      }}
+                    >
+                      {mcpCopied === 'json' ? 'Copied Claude JSON ✓' : 'Copy Claude JSON'}
+                    </button>
+                  </div>
+                  <p style={{ fontSize: '11.5px', color: 'var(--ink-muted)', lineHeight: 1.4 }}>
+                    For <strong>Claude Desktop</strong>, paste the JSON into{' '}
+                    <code>%APPDATA%\Claude\claude_desktop_config.json</code> and restart Claude.
+                    For <strong>Claude.ai / HTTP Connectors</strong>, use the Connector URL (tunnel
+                    port <code>8000</code> with <code>cloudflared</code>/<code>ngrok</code> for
+                    cloud access).
+                  </p>
+                </div>
+              )}
+
+              {mcpTokensQuery.data?.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
+                  <span className="field-label">Issued MCP Tokens</span>
+                  {mcpTokensQuery.data.map((tok) => {
+                    const isRevoked = Boolean(tok.revoked_at);
+                    return (
+                      <div
+                        key={tok.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '10px',
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg)',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <p style={{ fontWeight: 600 }}>{tok.label}</p>
+                          <p style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
+                            {isRevoked
+                              ? 'Revoked'
+                              : `Expires ${new Date(tok.expires_at).toLocaleDateString()}`}
+                          </p>
+                        </div>
+                        {!isRevoked && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '4px 10px', fontSize: '11.5px', color: 'var(--crimson)' }}
+                            disabled={revokeMcpTokenMutation.isPending}
+                            onClick={() => revokeMcpTokenMutation.mutate(tok.id)}
+                          >
+                            Revoke
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editProfileOpen && (
+        <div className="backdrop" style={{ zIndex: 70 }} onClick={() => setEditProfileOpen(false)}>
+          <div className="modal animate-fade-up" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <h3 style={{ fontSize: '24px' }}>Edit Profile</h3>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setEditProfileOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -802,108 +1137,6 @@ export default function Genie() {
                 {profileMutation.isPending ? 'Saving...' : 'Save Preferences'}
               </button>
             </form>
-
-            <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '20px 0' }} />
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <div>
-                <h3 style={{ fontSize: '18px' }}>Connect to Claude / MCP</h3>
-                <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
-                  Verify your Gmail ({user?.email}) with a 6-digit OTP to mint a Bearer token for
-                  Claude, Cursor, or MCP Inspector.
-                </p>
-              </div>
-
-              {mcpError && (
-                <div
-                  style={{
-                    background: 'var(--crimson-soft)',
-                    color: 'var(--crimson)',
-                    padding: '8px 12px',
-                    borderRadius: '10px',
-                    fontSize: '12.5px',
-                    fontWeight: 600,
-                  }}
-                >
-                  {mcpError}
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={!user?.email || requestMcpOtpMutation.isPending}
-                onClick={() => requestMcpOtpMutation.mutate()}
-              >
-                {requestMcpOtpMutation.isPending ? 'Sending OTP...' : 'Send Gmail OTP'}
-              </button>
-
-              {mcpOtpSentInfo && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <p style={{ fontSize: '12px', color: 'var(--cardamom)', fontWeight: 600 }}>
-                    {mcpOtpSentInfo.message}
-                    {mcpOtpSentInfo.dev_otp ? ` (Dev OTP: ${mcpOtpSentInfo.dev_otp})` : ''}
-                  </p>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="text"
-                      className="input"
-                      placeholder="Enter 6-digit OTP"
-                      maxLength={6}
-                      value={mcpOtpCode}
-                      onChange={(e) => setMcpOtpCode(e.target.value)}
-                      style={{ fontFamily: 'var(--font-mono)', letterSpacing: '0.15em' }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={mcpOtpCode.trim().length !== 6 || verifyMcpOtpMutation.isPending}
-                      onClick={() => verifyMcpOtpMutation.mutate()}
-                    >
-                      {verifyMcpOtpMutation.isPending ? 'Verifying...' : 'Verify'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {mcpToken && (
-                <div
-                  style={{
-                    background: 'var(--bg)',
-                    border: '1px solid var(--border-strong)',
-                    borderRadius: '12px',
-                    padding: '12px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '8px',
-                  }}
-                >
-                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--cardamom)' }}>
-                    ✓ MCP Bearer Token Ready
-                  </span>
-                  <code
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '11px',
-                      wordBreak: 'break-all',
-                      color: 'var(--ink-muted)',
-                    }}
-                  >
-                    {mcpToken}
-                  </code>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(mcpToken);
-                      setMcpCopied(true);
-                    }}
-                  >
-                    {mcpCopied ? 'Copied Bearer Token ✓' : 'Copy Bearer Token'}
-                  </button>
-                </div>
-              )}
-            </div>
           </div>
         </div>
       )}

@@ -25,20 +25,28 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     return password_hasher.verify(plain_password, password_hash)
 
 
-def create_access_token(user_id: uuid.UUID, expires_minutes: int | None = None) -> str:
+def create_access_token(
+    user_id: uuid.UUID,
+    expires_minutes: int | None = None,
+    scope: str = "api",
+    jti: uuid.UUID | None = None,
+) -> str:
     """Create a signed JWT access token for the given user ID."""
     now = datetime.now(timezone.utc)
     ttl = expires_minutes if expires_minutes is not None else settings.JWT_EXPIRE_MINUTES
-    payload = {
+    payload: dict = {
         "sub": str(user_id),
+        "scope": scope,
         "iat": now,
         "exp": now + timedelta(minutes=ttl),
     }
+    if jti is not None:
+        payload["jti"] = str(jti)
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
-def decode_access_token(token: str) -> uuid.UUID:
-    """Decode and validate a JWT access token, returning the user UUID."""
+def decode_token_payload(token: str) -> dict:
+    """Decode and validate a JWT token, returning its raw claims."""
     credentials_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Invalid or expired authentication token",
@@ -50,12 +58,24 @@ def decode_access_token(token: str) -> uuid.UUID:
             settings.JWT_SECRET,
             algorithms=[settings.JWT_ALGORITHM],
         )
-        subject = payload.get("sub")
-        if not subject:
+        if not payload.get("sub"):
             raise credentials_error
-        return uuid.UUID(subject)
-    except (jwt.InvalidTokenError, ValueError) as exc:
+        return payload
+    except jwt.InvalidTokenError as exc:
         raise credentials_error from exc
+
+
+def decode_access_token(token: str) -> uuid.UUID:
+    """Decode and validate a JWT access token, returning the user UUID."""
+    payload = decode_token_payload(token)
+    try:
+        return uuid.UUID(payload["sub"])
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
 
 
 async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
