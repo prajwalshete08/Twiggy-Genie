@@ -29,7 +29,6 @@ export default function ConnectClaude() {
   const [mintedToken, setMintedToken] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
-  const [mode, setMode] = useState('web');
 
   const tokensQuery = useQuery({
     queryKey: ['mcp-tokens'],
@@ -73,15 +72,6 @@ export default function ConnectClaude() {
     navigator.clipboard?.writeText(value);
     setCopiedKey(key);
   }
-
-  const backendOrigin =
-    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-      ? 'http://127.0.0.1:8000'
-      : window.location.origin;
-
-  const connectorUrl = mintedToken
-    ? `${backendOrigin}/mcp?token=${mintedToken}`
-    : `${backendOrigin}/mcp`;
 
   const desktopJson = JSON.stringify(
     {
@@ -250,98 +240,40 @@ export default function ConnectClaude() {
           )}
         </section>
 
-        {/* Step 2: Connect Claude */}
+        {/* Step 2: Connect Claude Desktop */}
         <section className="panel" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-            <h2 style={{ fontSize: '20px' }}>Step 2 · Add to Claude</h2>
-            <div style={{ display: 'flex', gap: '8px' }}>
+          <h2 style={{ fontSize: '20px' }}>Step 2 · Add Config to Claude Desktop</h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13.5px' }}>
+            <ol style={{ paddingLeft: '20px', display: 'grid', gap: '6px', color: 'var(--ink-muted)' }}>
+              <li>
+                Open <strong>Claude Desktop → ☰ → File → Settings → Developer → Edit Config</strong>.
+              </li>
+              <li>Paste the JSON below into <code>claude_desktop_config.json</code> and save.</li>
+              <li>Quit Claude Desktop from the system tray and reopen it.</li>
+            </ol>
+            <pre
+              style={{
+                background: 'var(--bg)',
+                border: '1px solid var(--border)',
+                borderRadius: '12px',
+                padding: '12px',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '11.5px',
+                overflowX: 'auto',
+              }}
+            >
+              {desktopJson}
+            </pre>
+            <div>
               <button
                 type="button"
-                className={`pill cardamom ${mode === 'web' ? 'active' : ''}`}
-                onClick={() => setMode('web')}
+                className="btn btn-secondary"
+                onClick={() => copyText('json', desktopJson)}
               >
-                Claude.ai (Custom Connector)
-              </button>
-              <button
-                type="button"
-                className={`pill cardamom ${mode === 'desktop' ? 'active' : ''}`}
-                onClick={() => setMode('desktop')}
-              >
-                Claude Desktop App
+                {copiedKey === 'json' ? 'Copied Config JSON ✓' : 'Copy Config JSON'}
               </button>
             </div>
           </div>
-
-          {mode === 'web' ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13.5px' }}>
-              <ol style={{ paddingLeft: '20px', display: 'grid', gap: '6px', color: 'var(--ink-muted)' }}>
-                <li>
-                  Open <strong>Claude.ai → Settings → Connectors → Add custom connector</strong>.
-                </li>
-                <li>
-                  Set Name to <code>Twiggy Genie</code> and paste the Connector URL below (or pass{' '}
-                  <code>Authorization: Bearer &lt;token&gt;</code> in headers):
-                </li>
-                <li>Click <strong>Add</strong> and start ordering directly in Claude.</li>
-              </ol>
-              <div
-                style={{
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '12px',
-                  padding: '12px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '10px',
-                }}
-              >
-                <code style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', wordBreak: 'break-all' }}>
-                  {connectorUrl}
-                </code>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  style={{ flexShrink: 0 }}
-                  onClick={() => copyText('url', connectorUrl)}
-                >
-                  {copiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13.5px' }}>
-              <ol style={{ paddingLeft: '20px', display: 'grid', gap: '6px', color: 'var(--ink-muted)' }}>
-                <li>
-                  Open <strong>Claude Desktop → ☰ → File → Settings → Developer → Edit Config</strong>.
-                </li>
-                <li>Paste the JSON below into <code>claude_desktop_config.json</code> and save.</li>
-                <li>Quit Claude Desktop from the system tray and reopen it.</li>
-              </ol>
-              <pre
-                style={{
-                  background: 'var(--bg)',
-                  border: '1px solid var(--border)',
-                  borderRadius: '12px',
-                  padding: '12px',
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '11.5px',
-                  overflowX: 'auto',
-                }}
-              >
-                {desktopJson}
-              </pre>
-              <div>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => copyText('json', desktopJson)}
-                >
-                  {copiedKey === 'json' ? 'Copied Config JSON ✓' : 'Copy Config JSON'}
-                </button>
-              </div>
-            </div>
-          )}
         </section>
 
         {/* Step 3: Sample Prompts */}

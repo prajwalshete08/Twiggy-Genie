@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     MCP_OTP_EXPIRE_MINUTES: int = 10
     MCP_OTP_MAX_ATTEMPTS: int = 5
     MCP_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7
-    ALLOW_QUERY_TOKEN: bool = True
+    ALLOW_QUERY_TOKEN: bool = False
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
     SMTP_USER: str = ""

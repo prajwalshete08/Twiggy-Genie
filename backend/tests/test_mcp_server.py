@@ -329,12 +329,13 @@ async def test_mcp_gmail_otp_mint_and_http_connector_gate(mcp_env, monkeypatch) 
             client.post("/mcp", headers={"Authorization": f"Bearer {minted_token}"}).status_code
             == 200
         )
-        assert client.post(f"/mcp?token={minted_token}").status_code == 200
+        # Default ALLOW_QUERY_TOKEN=False rejects ?token= in URL
+        assert client.post(f"/mcp?token={minted_token}").status_code == 401
         assert client.post("/mcp?token=bad.token").status_code == 401
 
-        # ALLOW_QUERY_TOKEN=False must reject ?token= while allowing Bearer header
-        monkeypatch.setattr("app.mcp_server.settings.ALLOW_QUERY_TOKEN", False)
-        assert client.post(f"/mcp?token={minted_token}").status_code == 401
+        # Only when explicitly enabled (e.g. local dev) is ?token= accepted
+        monkeypatch.setattr("app.mcp_server.settings.ALLOW_QUERY_TOKEN", True)
+        assert client.post(f"/mcp?token={minted_token}").status_code == 200
         assert (
             client.post("/mcp", headers={"Authorization": f"Bearer {minted_token}"}).status_code
             == 200

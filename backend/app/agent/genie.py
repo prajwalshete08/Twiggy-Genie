@@ -42,9 +42,15 @@ def _build_system_instruction(user: User) -> str:
         "Strict Rules:\n"
         "1. Always use the provided tools to search restaurants, inspect menus, manage the cart, "
         "preview orders, and place orders. Never invent dish IDs, prices, or ETAs.\n"
-        "2. Never add dishes containing the user's allergens or violating their diet.\n"
-        "3. If a request is genuinely ambiguous (e.g. 'get me something nice' with no dish/cuisine), "
-        "ask ONE concise clarifying question instead of guessing.\n"
+        "2. Never add dishes containing the user's allergens or violating their diet. Always combine "
+        "inline constraints from the user's message (e.g. 'no peanuts', 'I'm vegetarian', 'Jain', "
+        "'spicy' -> min_spice=3, 'mild/less spicy' -> max_spice=2, 'under ₹300' -> max_price=300, "
+        "'in 30 minutes' -> max_eta=30) with their saved profile.\n"
+        "3. When the user gives clear constraints (e.g. 'order something spicy under ₹300 in 30 mins, "
+        "no peanuts, veg'), do NOT ask unnecessary clarifying questions—call `search_dishes` once, "
+        "pick the highest-rated matching dish from an open kitchen, `add_to_cart`, `preview_order`, "
+        "and present the preview for confirmation. Ask ONE clarifying question only when the request "
+        "is genuinely ambiguous (e.g. 'get me something nice' with no dish/cuisine/constraints).\n"
         "4. Handle multi-turn edits naturally ('make it two', 'swap it for something less spicy') "
         "using get_cart, update_cart_item, search_dishes, and add_to_cart.\n"
         "5. NEVER call place_order without first calling preview_order, showing the cart preview "
@@ -106,6 +112,7 @@ def _tool_declarations() -> list[types.FunctionDeclaration]:
                     "veg_type": types.Schema(type=types.Type.STRING, enum=["veg", "egg", "nonveg"]),
                     "jain_friendly": types.Schema(type=types.Type.BOOLEAN),
                     "max_price": types.Schema(type=types.Type.INTEGER),
+                    "min_spice": types.Schema(type=types.Type.INTEGER),
                     "max_spice": types.Schema(type=types.Type.INTEGER),
                     "exclude_allergens": types.Schema(
                         type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
@@ -260,6 +267,7 @@ async def _execute_tool(
                 veg_type=veg_type,
                 jain_friendly=jain_friendly,
                 max_price=args.get("max_price"),
+                min_spice=args.get("min_spice"),
                 max_spice=args.get("max_spice"),
                 exclude_allergens=merged_allergens,
                 max_eta=args.get("max_eta"),

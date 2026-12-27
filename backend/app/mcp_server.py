@@ -284,6 +284,7 @@ async def search_dishes(
     jain_friendly: Annotated[bool | None, Field(description="Filter Jain-friendly dishes")] = None,
     max_price: Annotated[int | None, Field(ge=1, description="Maximum price in INR")] = None,
     min_rating: Annotated[float | None, Field(ge=0, le=5, description="Minimum dish rating")] = None,
+    min_spice: Annotated[int | None, Field(ge=1, le=5, description="Minimum spice level (1-5)")] = None,
     max_spice: Annotated[int | None, Field(ge=0, le=5, description="Maximum spice level (1-5)")] = None,
     exclude_allergens: Annotated[
         list[str] | None, Field(description="Allergens to exclude, e.g. ['peanut', 'dairy']")
@@ -307,6 +308,7 @@ async def search_dishes(
                 jain_friendly=jain_friendly,
                 max_price=max_price,
                 min_rating=min_rating,
+                min_spice=min_spice,
                 max_spice=max_spice,
                 exclude_allergens=exclude_allergens,
                 max_eta=max_eta,
