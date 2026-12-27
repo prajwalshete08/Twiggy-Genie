@@ -1,3 +1,5 @@
+"""M4 Genie Agent powered by Gemini (google-genai) on Twiggy Genie's commerce tools."""
+
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -135,7 +137,7 @@ def _tool_declarations() -> list[types.FunctionDeclaration]:
         ),
         types.FunctionDeclaration(
             name="add_to_cart",
-            description="Add a dish to the user's cart (enforces diet, allergen, and open-restaurant guardrails).",
+            description="Add a dish to the restaurant's cart (enforces diet, allergen, and open-restaurant guardrails).",
             parameters=types.Schema(
                 type=types.Type.OBJECT,
                 properties={
@@ -160,7 +162,7 @@ def _tool_declarations() -> list[types.FunctionDeclaration]:
         ),
         types.FunctionDeclaration(
             name="clear_cart",
-            description="Clear all items from the user's cart.",
+            description="Clear items from the user's cart.",
             parameters=types.Schema(type=types.Type.OBJECT, properties={}),
         ),
         types.FunctionDeclaration(
@@ -170,6 +172,7 @@ def _tool_declarations() -> list[types.FunctionDeclaration]:
                 type=types.Type.OBJECT,
                 properties={
                     "delivery_address": types.Schema(type=types.Type.STRING),
+                    "restaurant_id": types.Schema(type=types.Type.STRING),
                 },
             ),
         ),
@@ -301,7 +304,7 @@ async def _execute_tool(
                 db,
                 user,
                 dish_id=args["dish_id"],
-                quantity=int(args["quantity"]),
+                quantity=int(args.get("quantity")),
             )
             return cart.model_dump(mode="json"), True
 
@@ -314,6 +317,7 @@ async def _execute_tool(
                 db,
                 user,
                 delivery_address=args.get("delivery_address"),
+                restaurant_id=args.get("restaurant_id"),
             )
             return preview.model_dump(mode="json"), False
 
@@ -344,11 +348,11 @@ async def stream_genie_turn(
     message: str,
     history: list[ChatTurnMessage] | None = None,
 ) -> AsyncIterator[dict]:
-    """Run one multi-turn Genie agent turn and yield SSE-friendly event dicts."""
+    """Run one multi-turn Genie agent turn using Gemini and yield SSE-friendly event dicts."""
     if not settings.GEMINI_API_KEY.strip():
         yield {
             "type": "error",
-            "text": "GEMINI_API_KEY is not configured in backend/.env. Add GEMINI_API_KEY to enable Genie.",
+            "text": "GEMINI_API_KEY is not configured in backend/.env. Uncomment/add GEMINI_API_KEY to enable Genie.",
         }
         return
 

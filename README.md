@@ -81,6 +81,25 @@ Before deploying `/mcp` live:
 
 ---
 
+## Deploying to Vercel (Frontend) + Render/Railway (Backend)
+
+1. Deploy `backend/` on Render/Railway/Fly with start command:
+   `uvicorn app.main:app --host 0.0.0.0 --port $PORT` (or use `backend/Dockerfile`).
+2. Replace `https://YOUR-BACKEND-URL.onrender.com` in `frontend/vercel.json` with your live backend URL.
+3. Import the repo into **Vercel** with Root Directory set to `frontend`, Build Command `npm run build`, and Output Directory `dist`.
+
+---
+
+## Docker Packaging
+
+Run both services (Frontend + Nginx reverse-proxy on `:3000`, Backend API + `/mcp` on `:8000`):
+
+```powershell
+docker compose up --build
+```
+
+---
+
 ## Running Tests & Verification
 
 ```powershell

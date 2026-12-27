@@ -29,6 +29,7 @@ export function updateStoredUser(user) {
 export function clearAuthSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  localStorage.removeItem('twiggy_query_cache_v1');
 }
 
 export class ApiError extends Error {

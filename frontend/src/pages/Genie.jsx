@@ -649,6 +649,12 @@ export default function Genie() {
                       key={rest.id}
                       type="button"
                       className={`restaurant-card ${!rest.is_open ? 'closed' : ''}`}
+                      onMouseEnter={() =>
+                        queryClient.prefetchQuery({
+                          queryKey: ['menu', rest.id],
+                          queryFn: () => commerceApi.getMenu(rest.id),
+                        })
+                      }
                       onClick={() => {
                         setMenuError('');
                         setSelectedRestaurantId(rest.id);
