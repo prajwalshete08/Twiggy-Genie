@@ -22,11 +22,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://YOUR-BACKEND-URL.onrender.com/api/:path*"
+      "destination": "https://twiggy-genie-backend-4p26lh0nc-prajwalshete08.vercel.app/api/:path*"
     },
     {
       "source": "/mcp",
-      "destination": "https://YOUR-BACKEND-URL.onrender.com/mcp"
+      "destination": "https://twiggy-genie-backend-4p26lh0nc-prajwalshete08.vercel.app/mcp"
     },
     {
       "source": "/(.*)",
